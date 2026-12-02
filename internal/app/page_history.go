@@ -46,7 +46,7 @@ func (a *App) pageTraffic(c *ui.Context, p acrylic.Palette) {
 			ui.Textf(c, "%s   ↑ %-10s ↓ %-10s   累计 %s / %s",
 				x.Time.Format("01-02 15:04:05"), format.Rate(x.Up), format.Rate(x.Down),
 				format.Bytes(x.TotalUp), format.Bytes(x.TotalDown)).
-				Font("monospace").FontSize(11).SingleLine()
+				Font("monospace").FontSize(a.fs(11)).SingleLine()
 		}).Grow(1)
 	})
 }

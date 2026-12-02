@@ -32,7 +32,12 @@ type Profile struct {
 	URL       string    `yaml:"url,omitempty"`
 	UpdatedAt time.Time `yaml:"updated_at"`
 	Userinfo  *Userinfo `yaml:"userinfo,omitempty"`
-	Raw       []byte    `yaml:"-"`
+	// HasScript and HasOverride mirror the presence of the side files, so a
+	// profile list can show them without touching the disk. They are also
+	// what lets Duplicate carry the files over.
+	HasScript   bool   `yaml:"has_script,omitempty"`
+	HasOverride bool   `yaml:"has_override,omitempty"`
+	Raw         []byte `yaml:"-"`
 }
 
 type index struct {
@@ -66,6 +71,7 @@ func NewStore(userData string) (*Store, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	s.migrateLegacyScripts()
 	return s, nil
 }
 
@@ -375,15 +381,34 @@ func (s *Store) SaveOverride(uid string, text []byte) error {
 	path := s.overridePath(uid)
 	if len(text) == 0 {
 		err := os.Remove(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		return err
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for i := range s.data.Items {
+			if s.data.Items[i].UID == uid {
+				s.data.Items[i].HasOverride = false
+				return s.saveLocked()
+			}
+		}
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, text, 0o600)
+	if err := os.WriteFile(path, text, 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Items {
+		if s.data.Items[i].UID == uid {
+			s.data.Items[i].HasOverride = true
+			return s.saveLocked()
+		}
+	}
+	return nil
 }
 
 func (s *Store) Rename(uid, name string) error {
@@ -416,7 +441,19 @@ func (s *Store) Duplicate(uid string) (Profile, error) {
 	if err != nil {
 		return Profile{}, err
 	}
-	return s.AddLocal(src.Name+" 副本", raw)
+	dup, err := s.AddLocal(src.Name+" 副本", raw)
+	if err != nil {
+		return Profile{}, err
+	}
+	// Side files belong to the profile, so the copy needs its own: otherwise
+	// the duplicate silently loses both overrides.
+	if ov, err := s.Override(uid); err == nil && len(ov) > 0 {
+		_ = s.SaveOverride(dup.UID, ov)
+	}
+	if script, err := s.ScriptOverride(uid); err == nil && len(script) > 0 {
+		_ = s.SaveScriptOverride(dup.UID, string(script))
+	}
+	return dup, nil
 }
 
 func (s *Store) SaveRaw(uid string, raw []byte) error {
@@ -463,5 +500,76 @@ func (s *Store) SaveScriptOverride(uid, script string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	if strings.TrimSpace(script) == "" {
+		// "Cleared" must delete the file, not leave an empty one behind: an
+		// empty file previously read back as an empty script and looked
+		// saved, while the old text was gone from the editor only.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.saveLocked()
+	}
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Record that this profile has a script. Selection changes and profile
+	// duplication can then carry it, instead of losing it with the profile
+	// the user happened to point at when saving.
+	for i := range s.data.Items {
+		if s.data.Items[i].UID == uid {
+			s.data.Items[i].HasScript = true
+			return s.saveLocked()
+		}
+	}
+	return nil
+}
+
+// ScriptGlobal is the override script that applies to every profile. The
+// per-profile script, when present, is appended after it. Keeping a global
+// copy is what makes a script survive switching subscriptions: the user edits
+// one file, not one file per subscription UID.
+func (s *Store) ScriptGlobal() ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(s.dir, "overrides", "global.js"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+func (s *Store) SaveScriptGlobal(script string) error {
+	path := filepath.Join(s.dir, "overrides", "global.js")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if strings.TrimSpace(script) == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
 	return os.WriteFile(path, []byte(script), 0o600)
+}
+
+// ScriptFor returns the scripts that apply to a profile, in order: the global
+// script first, then the profile's own script. Each runs in its own sandbox and
+// receives the previous step's config, so neither has to know about the other.
+func (s *Store) ScriptFor(uid string) ([][]byte, error) {
+	var scripts [][]byte
+	global, err := s.ScriptGlobal()
+	if err != nil {
+		return nil, err
+	}
+	if len(global) > 0 {
+		scripts = append(scripts, global)
+	}
+	if own, err := s.ScriptOverride(uid); err != nil {
+		return nil, err
+	} else if len(own) > 0 {
+		scripts = append(scripts, own)
+	}
+	return scripts, nil
 }

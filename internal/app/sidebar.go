@@ -88,7 +88,7 @@ func (a *App) monoSidebar(c *ui.Context, p acrylic.Palette) {
 	ui.Column(c).Width(232).Shrink(0).Background(ui.Transparent).
 		BorderWidth(0, 1, 0, 0).BorderColor(p.Hairline).Children(func() {
 		for _, section := range sections {
-			ui.Text(c, section.title).FontSize(10).TextColor(p.InkTertiary).Padding(8, 10, 2, 10)
+			ui.Text(c, section.title).FontSize(a.fs(10)).TextColor(p.InkTertiary).Padding(8, 10, 2, 10)
 			for _, item := range section.items {
 				item := item
 				selected := a.side == item.id

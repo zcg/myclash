@@ -53,7 +53,7 @@ type App struct {
 	state    *core.State
 	dark     bool
 
-	host   *core.Embedded
+	host   core.Host
 	client *core.Client
 
 	sysproxy      platform.SysProxy
@@ -75,12 +75,22 @@ type App struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	rootCancel       context.CancelFunc
+	streamCancel     context.CancelFunc
 	autoUpdateCancel context.CancelFunc
 
-	mu     sync.Mutex
-	busy   bool
-	errMsg string
-	status string
+	mu             sync.Mutex
+	busy           bool
+	phase          corePhase
+	coreGen        int
+	restartPending bool
+	elevating      bool
+	instance       *instanceServer
+	// pendingRestore is set when the app should re-apply the system proxy
+	// after the core becomes ready. Using a flag instead of guessing from
+	// timers removes the "请先启动内核" race on launch.
+	restoreSystemProxyOnStart bool
+	errMsg                    string
+	status                    string
 
 	subURL           string
 	renameUID        string
@@ -93,7 +103,11 @@ type App struct {
 	presetIdx        int
 	densityIdx       int
 	opacity          float64
-	scale            float64
+	bodySize         float64
+	fontFamily       string
+	fontChoices      []string
+	settingsReloaded error
+	zoomApplied      float32
 	monochromeIcons  bool
 	languageIdx      int
 	hotkeyShow       string
@@ -112,7 +126,8 @@ type App struct {
 	notifications    bool
 	openAtLogin      bool
 	closeTray        bool
-	forceQuit        bool
+	askOnClose       bool
+	forceQuit        atomic.Bool
 	logFile          *os.File
 	logMu            sync.Mutex
 	paintMu          sync.Mutex
@@ -205,11 +220,16 @@ type App struct {
 	tunEnable         bool
 	tunStackIdx       int
 	tunDevice         string
+	tunMTU            int
 	tunAutoRoute      bool
 	tunStrictRoute    bool
 	tunDNSHijack      bool
 	tunAutoDetect     bool
 	tunProxyWasOn     bool
+	tunAdapter        tunAdapterInfo
+	tunAdapterPresent bool
+	tunAdapterGen     int
+	lastFailover      time.Time
 	delays            map[string]int
 	delayErrs         map[string]string
 	speeds            map[string]float64
@@ -232,45 +252,91 @@ func (a *App) onPage(page string) bool {
 	return v == page
 }
 
-// retirePreviousInstance kills the process whose PID was written by an
-// earlier launch. A stale PID file, a reused PID and our own process are all
-// ignored; the new instance must not die because of a leftover file.
-func retirePreviousInstance(path string) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 || pid == os.Getpid() || !platform.IsProcessAlive(pid) {
-		return
-	}
-	// A recycled PID must never be killed on the strength of a stale file.
-	if !platform.IsSelfExecutable(pid) {
-		return
-	}
-	platform.KillPID(pid)
-	platform.WaitForExit(pid, 2*time.Second)
-}
-
 func writeInstancePID(path string) {
 	_ = os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600)
 }
 
-// Run starts the application. Only one instance runs at a time: an older
-// process is force-retired before this one takes the lock, and a newer launch
-// force-retires this one in turn.
+// Run starts the application.
+//
+// Startup order matters:
+//
+//  1. Contact a running instance first. If it answers, it raises its window
+//     and this process exits, so a second copy can never fight over the mixed
+//     port, the system proxy or the TUN adapter.
+//  2. If it is alive but does not answer, it is a zombie that still holds the
+//     mixed port, the system proxy and the TUN adapter. Retire it (it is
+//     verified to be this exact executable) and record why, so the user is
+//     never left with a silent second copy and no network.
+//  3. Only then take MyGo's single-instance lock and start.
+//
+// One instance, always. A newer launch hands its command line to the running
+// instance (which raises its window) and exits. There is no code path that
+// skips this: two copies mean two cores, two system-proxy writers and the
+// "上不了网" state this app spent a long time escaping.
 func Run() error {
-	// Kill any previous instance recorded in the PID file before MyGo's
-	// single-instance lock is taken. A hung process can hold the lock, the
-	// controller port and the system proxy at the same time; asking it to
-	// quit politely is not enough to guarantee a usable network.
-	platform.KillOtherInstances()
-	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
-		retirePreviousInstance(filepath.Join(dir, "instance.pid"))
+	// Pin the name before the first Path() call: an unpackaged build otherwise
+	// derives the data directory from the executable file name, so
+	// `myclash-fx.exe` silently uses `%APPDATA%\myclash-fx` and starts from an
+	// empty profile list. Users see "配置全没了" and a second instance can run
+	// beside the installed app.
+	mygo.App.SetName("myclash")
+	dir, dirErr := mygo.App.Path(mygo.PathUserData)
+	traceStartup(dir, "run-begin")
+
+	// `--elevated-handover <pid>`: this is the elevated copy taking over from
+	// an unelevated one. It must wait for that PID to exit, otherwise MyGo
+	// forwards its command line back to the dying process and both copies can
+	// end up owning the mixed port.
+	if pid, ok := handoverPID(os.Args[1:]); ok {
+		if err := waitForHandover(pid, 20*time.Second); err != nil {
+			platform.MessageBox("myclash", err.Error()+"。请稍后重新打开 myclash。")
+			return nil
+		}
 	}
-	if !mygo.App.RequestSingleInstanceLock() {
-		return nil
+
+	traceStartup(dir, "before-instance-check")
+	if dirErr == nil {
+		switch reply, pid, err := contactInstance(dir); {
+		case err == nil && reply == instanceAnswered:
+			return nil
+		case err == nil && reply == instanceWedged:
+			retireWedgedInstance(dir, pid)
+		}
 	}
+	// MyGo's RequestSingleInstanceLock waits indefinitely while another instance
+	// holds the lock. That is right for a relaunch, but it makes a wedged
+	// instance look like "double-click does nothing". Wait with a bound; if the
+	// lock does not free up, ask before replacing the old process.
+	lockDone := make(chan bool, 1)
+	go func() { lockDone <- mygo.App.RequestSingleInstanceLock() }()
+	select {
+	case ok := <-lockDone:
+		if !ok {
+			return nil
+		}
+	case <-time.After(instanceLockWait):
+		// The other instance holds the lock without answering. This runs before
+		// MyGo's event loop exists, so the system MessageBox is used instead of
+		// mygo.Dialog.
+		if !platform.MessageBox("myclash 启动被阻塞",
+			"上一个 myclash 进程还在运行，但没有响应单实例锁。这通常是它卡在退出或内核关闭上。选择「是」结束旧进程并继续，选择「否」保持现状。") {
+			return nil
+		}
+		if dirErr == nil {
+			if reply, pid, err := contactInstance(dir); err == nil && reply == instanceWedged {
+				retireWedgedInstance(dir, pid)
+			}
+		}
+		select {
+		case ok := <-lockDone:
+			if !ok {
+				return nil
+			}
+		case <-time.After(10 * time.Second):
+			return errors.New("上一个 myclash 进程未能释放单实例锁，请到任务管理器结束后重试")
+		}
+	}
+	traceStartup(dir, "lock-acquired")
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	a := &App{
 		state:      core.NewState(),
@@ -281,26 +347,69 @@ func Run() error {
 	}
 	a.cancel = func() {}
 	a.activePage.Store("overview")
-	mygo.App.WhenReady(a.ready)
-	return mygo.App.Run()
+	mygo.App.OnSecondInstance(func([]string, string) {
+		a.showMainWindow()
+	})
+	mygo.App.WhenReady(func() {
+		traceStartup(dir, "ready-enter")
+		a.ready()
+		traceStartup(dir, "ready-done")
+	})
+	traceStartup(dir, "calling-Run")
+	err := mygo.App.Run()
+	traceStartup(dir, "Run-returned")
+	return err
 }
 
 func (a *App) ready() {
+	defer func() {
+		if r := recover(); r != nil {
+			if a.dataDir != "" {
+				writeStack(a.dataDir, "ready-panic", debug.Stack())
+			}
+			panic(r)
+		}
+	}()
 	dir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		a.fatal(err)
 		return
 	}
 	a.dataDir = dir
+	a.catchFatalSignals()
+	// Open the log before anything that can fail. A settings.yaml that does not
+	// parse used to return from ready() here with every error path silent (the
+	// log file was opened much later), so the app started, showed no window and
+	// recorded nothing. Diagnostics must come first.
+	a.openLogFile(dir)
 	writeInstancePID(filepath.Join(dir, "instance.pid"))
+	if err := a.startInstanceServer(dir); err != nil {
+		// The control socket is an optimization for later launches, not a
+		// reason to refuse to start.
+		a.mu.Lock()
+		a.status = "实例控制通道不可用：" + err.Error()
+		a.mu.Unlock()
+	}
 	a.loadTrafficHistory(dir)
 	a.settings, err = settings.NewStore(dir)
 	if err != nil {
+		msg := "设置文件无法读取，已使用默认设置: " + err.Error()
+		a.writeLogFile(core.LogEntry{Type: "error", Payload: msg})
+		writeStack(dir, "settings-load", []byte(msg))
 		a.fatal(err)
 		return
 	}
+	// NewStore repairs an unparsable file (backs it up and starts from
+	// defaults); surface that instead of silently discarding the user's setup.
+	if loadErr := a.settings.LoadError(); loadErr != nil {
+		a.writeLogFile(core.LogEntry{Type: "warning", Payload: "设置文件已重置: " + loadErr.Error()})
+		a.settingsReloaded = loadErr
+	}
 	a.profiles, err = config.NewStore(dir)
 	if err != nil {
+		msg := "配置文件无法加载: " + err.Error()
+		a.writeLogFile(core.LogEntry{Type: "error", Payload: msg})
+		writeStack(dir, "profiles-load", []byte(msg))
 		a.fatal(err)
 		return
 	}
@@ -308,25 +417,31 @@ func (a *App) ready() {
 	if on, err := a.sysproxy.Enabled(); err == nil {
 		a.systemProxy = on
 	}
+	// A crash leaves our proxy setting behind with no process to restore it.
+	// Adopt the persisted snapshot so this launch can put the user's original
+	// settings back when it exits.
+	if snap, ok := a.loadProxySnapshot(); ok {
+		a.adoptPersistedSnapshot(snap)
+	}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-		a.forceQuit = true
-		// Release the controller port and system proxy before the new
-		// instance is started by App.Relaunch. The core's shutdown is local
-		// and fast; keep it on the main thread so MyGo's graceful Relaunch
-		// cannot start a new process while the old one still owns resources.
-		a.prepareRestart()
+		a.forceQuit.Store(true)
+		// Stop the core on a worker and reap it after a bounded wait. The
+		// windows must close and the process must exit even when mihomo's
+		// shutdown is stuck; keeping this on the UI thread is what left the
+		// tray icon orphaned with no event loop behind it.
+		a.noteExit("before-quit")
+		a.beginShutdown()
 	})
-	mygo.App.OnQuit(a.finishShutdown)
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.finishShutdown()
+	})
+	mygo.App.OnQuit(func() {
+		a.noteExit("quit")
+	})
 	s := a.settings.Get()
-	if hasArg("--tun-off") && s.TUN.Enable {
-		_ = a.settings.Update(func(s *settings.Settings) { s.TUN.Enable = false })
-		s = a.settings.Get()
-	}
-	if s.TUN.Enable && !platform.IsElevated() {
-		if err := platform.RelaunchElevated(); err == nil {
-			return
-		}
-	}
+	// Elevation is handled in startCore, right before the core would need it.
+	// Keeping it out of ready() means the window always exists: a refused or
+	// failed elevation can never leave a headless process behind.
 	a.mixed = strconv.Itoa(s.Core.MixedPort)
 	a.controller = strconv.Itoa(s.Core.ControllerPort)
 	a.modeIdx = modeIndex(s.Core.Mode)
@@ -340,7 +455,11 @@ func (a *App) ready() {
 	a.presetIdx = presetIndex(s.UI.Preset)
 	a.densityIdx = densityIndex(s.UI.Density)
 	a.opacity = s.UI.CardOpacity
-	a.scale = s.UI.Scale
+	a.bodySize = s.UI.FontSize
+	if a.bodySize <= 0 {
+		a.bodySize = fontFactorDefault
+	}
+	a.fontFamily = s.UI.FontFamily
 	a.monochromeIcons = s.UI.MonochromeIcons
 	a.languageIdx = 0
 	if s.App.Language == "zh-CN" {
@@ -395,6 +514,21 @@ func (a *App) ready() {
 	a.testSpeedURL = s.Test.SpeedURL
 	a.openLogFile(dir)
 	go a.logMaintenance()
+	// Seed the Geo databases from the bundled copies before the core starts.
+	// mihomo otherwise downloads them on first start with no deadline, which
+	// looks exactly like "starting the core" hanging forever.
+	if err := installGeoData(dir); err != nil {
+		a.writeLogFile(core.LogEntry{Type: "warning", Payload: "Geo 数据初始化失败: " + err.Error()})
+	}
+	// mihomo logs its own failures (notably "Start TUN listening error") through
+	// logrus, outside the REST log stream. Without this hook those errors went
+	// nowhere, which is why a TUN that never came up looked like a silent
+	// success.
+	core.CaptureLogs(func(level, payload string) {
+		e := core.LogEntry{Type: level, Payload: payload}
+		a.state.AppendLog(e)
+		a.writeLogFile(e)
+	})
 	a.unifiedDelay = s.Advanced.UnifiedDelay
 	a.tcpConcurrent = s.Advanced.TCPConcurrent
 	a.findProcessIdx = findProcessIndex(s.Advanced.FindProcessMode)
@@ -415,12 +549,20 @@ func (a *App) ready() {
 	a.tunEnable = s.TUN.Enable
 	a.tunStackIdx = tunStackIndex(s.TUN.Stack)
 	a.tunDevice = s.TUN.Device
+	a.tunMTU = s.TUN.MTU
 	a.tunAutoRoute = s.TUN.AutoRoute
 	a.tunStrictRoute = s.TUN.StrictRoute
 	a.tunDNSHijack = s.TUN.DNSHijack
 	a.tunAutoDetect = s.TUN.AutoDetect
+	// Do NOT probe the TUN adapter here. probeTUNAdapter shells out to
+	// PowerShell to read adapter GUIDs, and doing that synchronously inside
+	// ready() before the window exists means a slow or wedged shell keeps the
+	// UI from ever appearing. The probe runs later, on the core-start path,
+	// where a delay only affects a status label.
+	a.tunAdapter = tunAdapterInfo{Checked: false}
 	a.autoStart = s.App.AutoStartProfile
 	a.closeTray = s.App.CloseToTray
+	a.askOnClose = s.App.AskOnClose
 	a.openAtLogin = mygo.App.OpenAtLogin()
 
 	a.notifications = s.App.Notifications
@@ -452,55 +594,152 @@ func (a *App) ready() {
 		opts.BackgroundColor = "#00000000"
 	}
 	a.win = mygo.NewWindow(opts)
+	traceStartup(a.dataDir, "window-created")
 	a.win.OnClose(func(e *mygo.CloseEvent) {
-		if a.closeTray && !a.forceQuit {
-			e.PreventDefault()
-			a.win.Hide()
+		if a.forceQuit.Load() {
+			return
+		}
+		e.PreventDefault()
+		// Closing the window never exits the app: a proxy client keeps running
+		// in the tray (Clash Verge, v2rayN, Shadowsocks all behave this way).
+		// Quitting here used to kill the core and leave the system proxy
+		// pointing at a dead port — the "点了叉就退了" complaint.
+		//
+		// With "ask on close" enabled the user gets a choice; otherwise the
+		// window simply hides and the tray menu has the explicit quit.
+		if a.askOnClose {
+			if !a.askCloseAction() {
+				e.PreventDefault()
+				a.quitApp()
+				return
+			}
+		}
+		a.win.Hide()
+	})
+	// A destroyed main window can never be shown again. If the platform
+	// destroys it anyway, quit instead of leaving a tray icon with nothing to
+	// show: that was the "点左键右键都没反应" state.
+	mygo.App.OnWindowAllClosed(func() {
+		if !a.forceQuit.Load() {
+			a.quitApp()
 		}
 	})
 	a.setupTray()
 	a.registerHotkeys()
 
-	if s.App.AutoStartProfile && a.profiles.Selected() != "" {
+	// Start the core when the user asked for it, and also whenever the system
+	// proxy was on last time: a system proxy that points at a port nobody
+	// listens on takes the whole machine offline, which is exactly the
+	// "上不了网，还得去任务管理器杀进程" symptom. Restoring the network is not
+	// optional.
+	// Always bring the selected profile up at launch, the way every mature
+	// Clash client does. Gating this on "auto_start_profile" made a fresh
+	// launch look broken: no listener, no proxy, no network, and the reason
+	// buried in settings.
+	shouldStart := a.profiles.Selected() != ""
+	if shouldStart {
 		a.startCore()
 	}
 
-	// Restore the machine state that was active before the previous instance
-	// went away: system proxy and TUN are settings, so a fresh process must
-	// reapply them instead of assuming the old process left them in place.
+	// Re-applying the system proxy is handled by the core start path: it only
+	// happens once the core is genuinely serving AND the node actually reaches
+	// the internet, and it is skipped otherwise. Do not schedule a blind timer
+	// here — that is what pointed the machine at a dead port.
+	//
+	// The rule is deliberately conservative: only take over the system proxy at
+	// launch when the user had it on last time (s.Proxy.SystemEnabled). Merely
+	// having a profile must not change the machine's network settings: that is
+	// how a working machine ends up offline after opening a client with an
+	// expired subscription.
 	if s.Proxy.SystemEnabled {
-		go a.restoreRuntimeState()
+		a.mu.Lock()
+		a.restoreSystemProxyOnStart = true
+		a.mu.Unlock()
 	}
 	a.startupHealthCheck()
 	a.startAutoUpdateCheck()
 }
 
-// restoreRuntimeState reapplies system proxy settings after the core has
-// started. It waits for the core listener rather than racing the first start.
-func (a *App) restoreRuntimeState() {
-	port := a.settings.Get().Core.MixedPort
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	for i := 0; i < 40; i++ {
-		conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
+// applyPendingRestore turns the system proxy back on once the core is ready.
+// It is called from the start path, never from a timer that guesses at the
+// core's state.
+func (a *App) applyPendingRestore() {
+	a.mu.Lock()
+	pending := a.restoreSystemProxyOnStart && a.phase == coreRunning
+	a.restoreSystemProxyOnStart = false
+	a.mu.Unlock()
+	if !pending {
+		return
 	}
-	a.systemProxy = false
-	a.proxyOwned = false
-	a.toggleSystemProxy(true)
+	// Never point the system at a core that cannot route. Clash clients that
+	// set the system proxy in this state are exactly why "启动就断网" happens
+	// with an expired subscription or a dead node: the local port answers, so
+	// Windows assumes the network is fine while nothing reaches the internet.
+	// The probe takes seconds, so it runs on a worker, never the UI thread.
+	go func() {
+		// Give the node a chance first: switch to a reachable node in the same
+		// group before deciding the core cannot route. This is the order every
+		// mature Clash client uses, and the reverse order caused "启动就上不了网"
+		// for a perfectly healthy subscription whose selected node had expired.
+		if !a.coreCanReachInternet() {
+			a.failoverOnce("启动自检")
+			// failoverOnce is asynchronous about its own probe results; give the
+			// selection a moment before the final verdict.
+			time.Sleep(3 * time.Second)
+		}
+		if !a.coreCanReachInternet() {
+			a.mu.Lock()
+			a.errMsg = "内核已启动，但通过当前节点无法访问外网；为避免断网，未自动开启系统代理。请换节点或更新订阅"
+			a.mu.Unlock()
+			_ = a.settings.Update(func(s *settings.Settings) { s.Proxy.SystemEnabled = false })
+			a.invalidate()
+			return
+		}
+		a.mu.Lock()
+		a.systemProxy = false
+		a.proxyOwned = false
+		a.mu.Unlock()
+		a.toggleSystemProxy(true)
+	}()
 }
 
+// fatal reports a startup failure that happens before the main window exists.
+//
+// A plain setError() was the "process alive, no window" bug: the message went
+// to a state field that no visible UI would ever render, the window was never
+// created, and the event loop kept running (tray included) with nothing to
+// show. The failure has to be visible and it has to end the process.
 func (a *App) fatal(err error) {
+	if err == nil {
+		return
+	}
 	a.setError(err)
+	a.mu.Lock()
+	a.forceQuit.Store(true)
+	a.mu.Unlock()
+	msg := "myclash 启动失败：\n\n" + err.Error() + "\n\n详细信息见日志目录：" + a.dataDir
+	writeStack(a.dataDir, "startup-fatal", []byte(err.Error()))
+	if a.dataDir != "" {
+		a.writeLogFile(core.LogEntry{Type: "error", Payload: "启动失败: " + err.Error()})
+	}
+	if a.win != nil {
+		mygo.App.Quit()
+		return
+	}
+	// Before the event loop has a window, mygo.Dialog is not usable, and a
+	// silent exit is indistinguishable from a crash. Release what ready()
+	// already took (instance socket, log file, system proxy) so a failed start
+	// cannot leave a control socket or a dead proxy behind, then show the
+	// system dialog and end the process.
+	a.finishShutdown()
+	platform.InfoBox("myclash 启动失败", msg)
+	go a.exitSoon()
 }
 
 // finishShutdown persists what must survive an exit and puts the machine back
 // in the state it was before myclash took over. It is safe to call more than
-// once: normal quits call it from OnQuit, while forced exits call it before
-// terminating the process.
+// once: normal quits call it from OnWillQuit, while forced exits call it
+// before terminating the process.
 func (a *App) finishShutdown() {
 	if a.rootCancel != nil {
 		a.rootCancel()
@@ -512,35 +751,66 @@ func (a *App) finishShutdown() {
 	a.flushTrafficHistory()
 	a.closeLogFile()
 	a.stopPAC()
+	a.stopInstanceServer()
 	if a.proxyOwned && a.systemProxy && a.sysproxy != nil {
 		_ = a.sysproxy.Restore(a.proxySnapshot)
 		a.proxyOwned = false
+		a.clearProxySnapshot()
 	}
+	a.systemProxy = false
+	// The core is gone by now; the adapter it created must not outlive it.
+	a.cleanupTunAdapter("退出")
 }
 
-// prepareRestart releases the resources held by this process before a new
-// instance takes over. Everything here is local and bounded: a stuck native
-// quit must never keep the old process from handing the controller port, the
-// system proxy and the single-instance lock to the new one.
-func (a *App) prepareRestart() {
-	a.cancel()
-	a.mu.Lock()
-	host := a.host
-	client := a.client
-	a.host = nil
-	a.client = nil
-	a.mu.Unlock()
-	client.Close()
-	if host != nil {
-		_ = host.Stop(context.Background())
+// beginShutdown is the first half of quitting: it takes the core down on a
+// worker and, importantly, never blocks. OnBeforeQuit runs on the UI thread,
+// so waiting there for mihomo is exactly the bug that left the tray icon
+// alive with no window and no event loop.
+func (a *App) beginShutdown() {
+	if a.rootCancel != nil {
+		a.rootCancel()
 	}
-	a.state.SetStarted(false)
+	if a.autoUpdateCancel != nil {
+		a.autoUpdateCancel()
+		a.autoUpdateCancel = nil
+	}
+	a.stopCoreAsync()
+	a.flushTrafficHistory()
+	a.stopPAC()
+}
+
+// prepareRestart releases every resource owned by this process before a new
+// instance takes over, without risking an unbounded wait. It is used by the
+// update/relaunch path where the process is about to end anyway.
+func (a *App) prepareRestart() {
+	a.beginShutdown()
 	a.finishShutdown()
+	a.state.SetStarted(false)
 	a.systemProxy = false
+}
+
+// exitSoon ends the process shortly after the caller returns. It is a last
+// resort for paths where the native loop itself is suspect (tray quit, an
+// update that already replaced the binary).
+func (a *App) exitSoon() {
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		platform.ForceQuit()
+	}()
+}
+
+// noteExit records why the process is about to end. It is cheap (one append)
+// and turns "the window just disappeared" into an answerable question.
+func (a *App) noteExit(reason string) {
+	a.writeLogFile(core.LogEntry{Type: "info", Payload: "退出: " + reason})
 }
 
 func (a *App) view(c *ui.Context) {
 	p := acrylic.For(a.dark)
+	// Keep the component library's own text on the same scale as the pages,
+	// otherwise buttons and chips stay 12.5px while paragraphs grow and the UI
+	// looks like two different type sizes were pasted together.
+	acrylic.SetTextScale(a.fontFactor())
 	c.SetTheme(a.uiTheme(p))
 	s := a.settings.Get()
 	if s.UI.Preset == "solid" {
@@ -552,15 +822,13 @@ func (a *App) view(c *ui.Context) {
 	} else {
 		c.Root().Background(ui.Transparent)
 	}
-	z := s.UI.Scale
-	if z < 1 {
-		z = 1
-	}
-	if z > 1.25 {
-		z = 1.25
-	}
-	if c.Zoom() != float32(z) {
-		c.SetZoom(float32(z))
+	// No window zoom. Zooming rebuilt the whole layout before each frame, made
+	// the window appear to come apart while the slider moved, and crashed at
+	// least once; it is also a control almost no desktop app offers. Text size
+	// is handled per element instead (see fs()), which is what people actually
+	// want when the UI "looks small".
+	if c.Zoom() != 1 {
+		c.SetZoom(1)
 	}
 
 	bar := c.TitleBar()
@@ -572,8 +840,8 @@ func (a *App) view(c *ui.Context) {
 		ui.Row(c).Height(topH).Gap(10).AlignItems(ui.Center).
 			Padding(0, bar.Right+12, 0, bar.Left+14).DragWindow().
 			BorderWidth(0, 0, 1, 0).BorderColor(p.Hairline).Children(func() {
-			ui.Text(c, "myclash").FontSize(14).Bold()
-			ui.Text(c, "原生代理客户端").FontSize(11).TextColor(p.InkSubtle)
+			ui.Text(c, "myclash").FontSize(a.fs(14)).Bold()
+			ui.Text(c, "原生代理客户端").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 			ui.Spacer(c)
 			s := a.state.View()
 			if s.Started {
@@ -659,22 +927,20 @@ func (a *App) statusStrip(c *ui.Context, p acrylic.Palette) {
 	s := a.state.View()
 	ui.Row(c).Height(30).Background(ui.Transparent).Padding(0, 24).Gap(14).AlignItems(ui.Center).
 		BorderWidth(1, 0, 0, 0).BorderColor(p.Hairline).Children(func() {
-		ui.Textf(c, "↓ %s", format.Rate(s.Down)).FontSize(11).TextColor(p.InkSubtle)
-		ui.Textf(c, "↑ %s", format.Rate(s.Up)).FontSize(11).TextColor(p.InkSubtle)
-		ui.Textf(c, "连接 %d", len(s.Connections)).FontSize(11).TextColor(p.InkSubtle)
-		if s.Memory > 0 {
-			ui.Textf(c, "内存 %s", format.Bytes(int64(s.Memory))).FontSize(11).TextColor(p.InkSubtle)
+		ui.Textf(c, "↓ %s", format.Rate(s.Down)).FontSize(a.fs(11)).TextColor(p.InkSubtle)
+		ui.Textf(c, "↑ %s", format.Rate(s.Up)).FontSize(a.fs(11)).TextColor(p.InkSubtle)
+		ui.Textf(c, "连接 %d", len(s.Connections)).FontSize(a.fs(11)).TextColor(p.InkSubtle)
+		// Show the process's real memory (what Task Manager reports), falling
+		// back to the core's own counter where the OS figure is unavailable.
+		if mem := formatMemory(s.Memory); mem != "" {
+			ui.Textf(c, "内存 %s", mem).FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		}
 		ui.Spacer(c)
-		if acrylic.Button(c, p, fmt.Sprintf("缩放 %.0f%%", a.settings.Get().UI.Scale*100), false).Clicked() {
-			a.scale = 1
-			a.applyAppearance()
-		}
 		a.mu.Lock()
 		status := a.status
 		a.mu.Unlock()
 		if status != "" {
-			ui.Text(c, status).FontSize(11).TextColor(p.InkSubtle)
+			ui.Text(c, status).FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		}
 	})
 }
@@ -732,6 +998,7 @@ func (a *App) options() config.Options {
 			Enable:      a.tunActive(),
 			Stack:       tunStacks[clampIdx(a.tunStackIdx, len(tunStacks))],
 			Device:      a.tunDevice,
+			MTU:         a.tunMTU,
 			AutoRoute:   a.tunAutoRoute,
 			StrictRoute: a.tunStrictRoute,
 			DNSHijack:   a.tunDNSHijack,
@@ -746,66 +1013,109 @@ func (a *App) startCore() {
 		return
 	}
 	a.mu.Lock()
-	if a.busy {
+	if a.phase == coreStarting || a.phase == coreStopping {
 		a.mu.Unlock()
 		return
 	}
+	a.phase = coreStarting
 	a.busy = true
 	a.errMsg = ""
 	a.status = "正在启动内核…"
+	a.coreGen++
+	gen := a.coreGen
 	a.mu.Unlock()
 	a.invalidate()
 
+	// Everything below that touches the disk or a child process runs on a
+	// worker. Rendering a profile used to run here, on the UI thread: reading
+	// the profile, merging the override and running the JavaScript sandbox
+	// could take seconds, which is what made the window show "未响应".
+	go a.startCoreWorker(gen)
+}
+
+func (a *App) startCoreWorker(gen int) {
 	raw, err := a.profiles.Runtime(a.options())
 	if err != nil {
-		a.setBusyError(err)
+		a.coreStartFailed(gen, nil, nil, err)
 		return
 	}
-	host, err := core.NewEmbedded(core.Home(a.dataDir), a.settings.Get().Core.ControllerPort)
-	if err != nil {
-		a.setBusyError(err)
-		return
+	// Point rule-providers at cache files that are already on disk. Without
+	// this, a missing cache entry makes mihomo download during startup, which
+	// stalls on a blocked network and floods the log with pull errors.
+	if n := seedRuleProviderCache(core.Home(a.dataDir), string(raw)); n > 0 {
+		a.writeLogFile(core.LogEntry{Type: "info", Payload: fmt.Sprintf("已用本地规则缓存预置 %d 个规则包", n)})
 	}
+	raw = []byte(pinLocalRuleProviders(string(raw), filepath.Join(core.Home(a.dataDir), "ruleset")))
+	if n := strings.Count(string(raw), "type: file"); n > 0 {
+		a.writeLogFile(core.LogEntry{Type: "info", Payload: fmt.Sprintf("规则集本地化：%d 个 provider 使用本地文件", n)})
+	} else {
+		a.writeLogFile(core.LogEntry{Type: "warning", Payload: "规则集本地化：没有匹配到本地文件，仍会尝试联网"})
+	}
+	var host core.Host
+	ctx, done := context.WithTimeout(context.Background(), coreStartTimeout)
+	defer done()
 
-	go func() {
-		ctx := context.Background()
-		if err := host.Start(ctx, raw); err != nil {
-			a.setBusyError(err)
-			return
+	// Single process, by design: the core is embedded here. TUN therefore needs
+	// this whole process to hold the administrator token. That is a deliberate
+	// trade-off (memory over a split GUI/core), so: if TUN is enabled but the
+	// process is not elevated, do not try to relaunch or elevate at runtime.
+	// Start with TUN off, and tell the user to reopen the app as administrator.
+	tunWanted := a.tunActive()
+	if a.tunEnable && !tunWanted {
+		a.writeLogFile(core.LogEntry{Type: "warning",
+			Payload: "TUN 已开启，但当前进程不是管理员权限；本次以内核 + 系统代理方式运行"})
+	}
+	if tunWanted {
+		// Remove leftovers from a previous (possibly killed) run so mihomo does
+		// not fail with "set ipv4 address: The object already exists". Only our
+		// own device is matched; another Clash/VPN client's Wintun adapter is
+		// never touched.
+		//
+		// This runs on the start worker, before the core starts, so the adapter
+		// being removed cannot be one that this process is using.
+		if err := platform.RemoveStaleTunAdapters(a.tunDevice); err != nil {
+			a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
 		}
-		client := core.NewClient(host.Endpoint())
-		version, err := client.Version(ctx)
-		if err != nil {
-			_ = host.Stop(ctx)
-			a.setBusyError(err)
-			return
-		}
-		proxies, err := client.Proxies(ctx)
-		if err != nil {
-			_ = host.Stop(ctx)
-			a.setBusyError(err)
-			return
-		}
-		rules, _ := client.Rules(ctx)
-		proxyProviders, _ := client.ProxyProviders(ctx)
-		ruleProviders, _ := client.RuleProviders(ctx)
-		a.updateUI(func() {
-			a.host = host
-			a.client = client
-			a.state.SetStarted(true)
-			a.state.SetVersion(version, a.settings.Get().Core.Mode)
-			a.state.SetProxies(proxies)
-			a.state.SetRules(rules)
-			a.proxyProviders = proxyProviders
-			a.ruleProviders = ruleProviders
-			a.mu.Lock()
-			a.busy = false
-			a.status = "内核已启动"
-			a.mu.Unlock()
-		})
-		a.startStreams(client)
-		a.restoreProxySelection(client, proxies)
-	}()
+	}
+	embedded, err := core.NewEmbedded(core.Home(a.dataDir), a.settings.Get().Core.ControllerPort)
+	if err != nil {
+		a.coreStartFailed(gen, nil, nil, err)
+		return
+	}
+	if err := embedded.Start(ctx, raw); err != nil {
+		a.coreStartFailed(gen, embedded, nil, err)
+		return
+	}
+	host = embedded
+	client := core.NewClient(host.Endpoint())
+	version, err := client.Version(ctx)
+	if err != nil {
+		a.coreStartFailed(gen, host, client, err)
+		return
+	}
+	proxies, err := client.Proxies(ctx)
+	if err != nil {
+		a.coreStartFailed(gen, host, client, err)
+		return
+	}
+	rules, _ := client.Rules(ctx)
+	proxyProviders, _ := client.ProxyProviders(ctx)
+	ruleProviders, _ := client.RuleProviders(ctx)
+	a.state.SetVersion(version, a.settings.Get().Core.Mode)
+	a.state.SetProxies(proxies)
+	a.state.SetRules(rules)
+	a.mu.Lock()
+	a.proxyProviders = proxyProviders
+	a.ruleProviders = ruleProviders
+	a.mu.Unlock()
+	if !a.adoptCore(gen, host, client) {
+		return
+	}
+	a.restoreProxySelection(client, proxies)
+	a.applyPendingRestore()
+	if a.tunActive() {
+		go a.verifyTUNAdapter(gen, a.tunDevice)
+	}
 }
 
 // Traffic and connection streams are event driven; repainting each event
@@ -883,13 +1193,19 @@ func (a *App) connRateFor(id string) (float64, float64) {
 }
 
 func (a *App) startStreams(client *core.Client) {
+	// Each core generation gets its own context. Tracking it in a dedicated
+	// field (rather than reusing a.cancel, which also serves as the “stop the
+	// last core” callback) prevents a new generation from cancelling itself
+	// when an older cancel func runs late.
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.mu.Lock()
-	old := a.cancel
-	a.cancel = cancel
+	old := a.streamCancel
+	a.streamCancel = cancel
 	level := a.settings.Get().Core.LogLevel
 	a.mu.Unlock()
-	old()
+	if old != nil {
+		old()
+	}
 
 	go func() {
 		last := time.Now()
@@ -984,42 +1300,33 @@ func (a *App) startStreams(client *core.Client) {
 			}
 		}
 	}()
+
+	// Auto failover: probe the selected node, and if it does not answer, switch
+	// to the fastest working node in the same group. Mature Clash clients do
+	// this; without it an expired node silently takes the whole machine offline.
+	go func() {
+		// Give the core a moment to settle, then check once and keep watching.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+		a.failoverOnce("启动自检")
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.failoverOnce("节点检测")
+			}
+		}
+	}()
 }
 
 func (a *App) stopCore() {
-	a.mu.Lock()
-	host := a.host
-	cancel := a.cancel
-	client := a.client
-	a.host = nil
-	a.client = nil
-	a.busy = true
-	a.status = "正在停止内核…"
-	a.mu.Unlock()
-	cancel()
-	client.Close()
-	if host != nil {
-		_ = host.Stop(context.Background())
-	}
-	a.updateUI(func() {
-		a.state.SetStarted(false)
-		a.mu.Lock()
-		a.busy = false
-		a.status = "内核已停止"
-		a.mu.Unlock()
-	})
-	a.invalidate()
-}
-
-func (a *App) restartCore() {
-	// Use the same path as stop, so status, streams, connections and the
-	// state snapshot are all cleared before the new core starts.
-	a.stopCore()
-	a.mu.Lock()
-	a.busy = false
-	a.errMsg = ""
-	a.mu.Unlock()
-	a.startCore()
+	a.stopCoreAsync()
 }
 
 func (a *App) refreshProxies() {
@@ -1092,6 +1399,18 @@ func (a *App) restoreProxySelection(client *core.Client, proxies map[string]core
 	a.mu.Unlock()
 	p, ok := proxies[group]
 	if !ok || node == "" {
+		// The saved group belongs to a previous subscription. Drop it instead
+		// of keeping a stale reference that makes the overview show the wrong
+		// node and the next selection restore fight the user.
+		if group != "" && !ok {
+			a.mu.Lock()
+			a.proxyGroup, a.proxyNode = "", ""
+			a.mu.Unlock()
+			_ = a.settings.Update(func(s *settings.Settings) {
+				s.Proxy.LastGroup = ""
+				s.Proxy.LastNode = ""
+			})
+		}
 		return
 	}
 	known := node == p.Now
@@ -1105,6 +1424,10 @@ func (a *App) restoreProxySelection(client *core.Client, proxies map[string]core
 		a.mu.Lock()
 		a.proxyGroup, a.proxyNode = "", ""
 		a.mu.Unlock()
+		_ = a.settings.Update(func(s *settings.Settings) {
+			s.Proxy.LastGroup = ""
+			s.Proxy.LastNode = ""
+		})
 		return
 	}
 	if p.Now == node {
@@ -1250,6 +1573,8 @@ func (a *App) applyMode(idx int) {
 	}
 	a.mu.Lock()
 	host := a.host
+	client := a.client
+	gen := a.coreGen
 	a.mu.Unlock()
 	if host != nil {
 		go func() {
@@ -1257,10 +1582,29 @@ func (a *App) applyMode(idx int) {
 				a.setError(err)
 				return
 			}
-			a.updateUI(func() { a.state.SetMode(mode) })
+			// The strategy group's selection is stored in mihomo's cache, but
+			// the UI keeps showing the old node unless the snapshot is
+			// refreshed.
+			if client != nil {
+				if proxies, err := client.Proxies(context.Background()); err == nil {
+					a.mu.Lock()
+					if a.coreGen == gen {
+						a.state.SetProxies(proxies)
+					}
+					a.mu.Unlock()
+				}
+			}
+			a.updateUI(func() {
+				a.state.SetMode(mode)
+				a.invalidate()
+			})
 		}()
 	}
+	a.mu.Lock()
+	a.modeIdx = modeIndex(mode)
+	a.mu.Unlock()
 	a.refreshTrayMenu()
+	a.invalidate()
 }
 
 func (a *App) saveSettings() {
@@ -1421,14 +1765,14 @@ func (a *App) errorBar(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, msg).TextColor(p.Danger)
 	}
 	if status != "" {
-		ui.Text(c, status).TextColor(p.InkSubtle).FontSize(12)
+		ui.Text(c, status).TextColor(p.InkSubtle).FontSize(a.fs(12))
 	}
 }
 
 func (a *App) header(c *ui.Context, p acrylic.Palette, title, sub string) {
-	ui.Text(c, title).FontSize(22).Bold()
+	ui.Text(c, title).FontSize(a.fsHead(22)).Bold()
 	if sub != "" {
-		ui.Text(c, sub).TextColor(p.InkMuted).FontSize(12)
+		ui.Text(c, sub).TextColor(p.InkMuted).FontSize(a.fs(12))
 	}
 }
 
@@ -1529,7 +1873,8 @@ func (a *App) applyAppearance() {
 		s.UI.Blur = blur
 		s.UI.Density = density
 		s.UI.CardOpacity = a.opacity
-		s.UI.Scale = a.scale
+		s.UI.FontSize = a.bodySize
+		s.UI.FontFamily = a.fontFamily
 	}); err != nil {
 		a.setError(err)
 		return
@@ -1569,21 +1914,34 @@ func (a *App) tunActive() bool {
 func (a *App) toggleTUN() {
 	a.saveTUN()
 	if !a.tunEnable {
-		if a.state.View().Started {
+		// TUN off: the adapter is our resource and must disappear now, not
+		// after the next crash is cleaned up by hand.
+		a.cleanupTunAdapter("关闭 TUN")
+		if a.coreReady() {
 			a.restartCore()
 		}
 		return
 	}
+	// TUN creates a virtual adapter and rewrites routes, and the core lives in
+	// this very process, so it needs the administrator token. The executable
+	// asks for it through its manifest, which is the only reliable way on
+	// Windows: one UAC confirmation at launch (silent when UAC is at "never
+	// notify"), and every run has the token. A runtime relaunch was tried and
+	// abandoned: ShellExecute/UAC came back "Access is denied" and left the app
+	// in a half state.
 	if !platform.IsElevated() {
-		if err := platform.RelaunchElevated(); err != nil {
+		a.tunEnable = false
+		if err := a.settings.Update(func(s *settings.Settings) { s.TUN.Enable = false }); err != nil {
 			a.setError(err)
-			return
 		}
-		mygo.App.Quit()
+		a.setError(errors.New("TUN 需要管理员权限：请关闭 myclash，右键以管理员身份运行（或在安装包上确认一次 UAC 授权）"))
+		a.invalidate()
 		return
 	}
-	if a.state.View().Started {
+	if a.coreReady() {
 		a.restartCore()
+	} else {
+		a.startCore()
 	}
 }
 
@@ -1622,20 +1980,46 @@ func (a *App) toggleSystemProxy(on bool) {
 	if a.sysproxy == nil {
 		return
 	}
-	if on && !a.state.View().Started {
+	if on && !a.coreReady() {
 		a.systemProxy = false
-		a.setError(errors.New("先启动内核再开启系统代理"))
+		// The "先启动内核" message used to appear whenever the core was
+		// still starting, which happens on every launch. Distinguish the two
+		// states and offer the obvious next step.
+		if phase, _ := a.coreStatus(); phase == coreStarting {
+			a.setError(errors.New("内核正在启动，请稍候再开启系统代理"))
+		} else {
+			a.setError(errors.New("内核未运行：先在概览页启动内核，再开启系统代理"))
+		}
 		return
 	}
 	s := a.settings.Get()
 	if on {
-		snap, err := a.sysproxy.Snapshot()
-		if err != nil {
+		// Never point the system at a port that does not answer. Setting the
+		// proxy first is what turns a dead core into "整台机器断网".
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.Core.MixedPort))
+		conn, dialErr := net.DialTimeout("tcp", addr, 800*time.Millisecond)
+		if dialErr != nil {
 			a.systemProxy = false
-			a.setError(err)
+			a.setError(fmt.Errorf("代理端口 %s 未监听，已取消开启系统代理（避免断网）", addr))
 			return
 		}
-		a.proxySnapshot = snap
+		_ = conn.Close()
+		// Keep the ORIGINAL snapshot when we already own the setting. Taking a
+		// new one on a re-enable (port change, PAC switch, restart) captured
+		// our own 127.0.0.1 setting as "the original", so turning the proxy
+		// off left the machine pointed at a dead port.
+		if !a.proxyOwned {
+			snap, err := a.sysproxy.Snapshot()
+			if err != nil {
+				a.systemProxy = false
+				a.setError(err)
+				return
+			}
+			a.proxySnapshot = snap
+		}
+		if err := a.saveProxySnapshot(s.Core.MixedPort); err != nil {
+			a.setError(err)
+		}
 		if s.Proxy.Mode == "pac" {
 			pac, ok := a.sysproxy.(platform.PACProxy)
 			if !ok {
@@ -1664,6 +2048,7 @@ func (a *App) toggleSystemProxy(on bool) {
 		if err := a.sysproxy.Restore(a.proxySnapshot); err != nil {
 			a.setError(err)
 		}
+		a.clearProxySnapshot()
 		a.stopPAC()
 	} else if err := a.sysproxy.Disable(); err != nil {
 		a.systemProxy = true
@@ -1726,8 +2111,21 @@ func (a *App) saveOverride() {
 		a.setError(err)
 		return
 	}
+	// Validate the merge before claiming success. A broken override used to
+	// be saved happily and only failed at the next core start, which looked
+	// like the save itself had not worked.
+	status := "覆写已保存"
+	if len(strings.TrimSpace(text)) > 0 {
+		if base, err := a.profiles.Raw(current.UID); err == nil {
+			if _, err := config.Merge(base, []byte(text)); err != nil {
+				a.setError(fmt.Errorf("YAML 覆写语法有误（已保存，但不会生效）: %w", err))
+			} else {
+				status = "覆写已保存并校验通过"
+			}
+		}
+	}
 	a.mu.Lock()
-	a.status = "覆写已保存"
+	a.status = status
 	a.mu.Unlock()
 	if a.profiles.Selected() == current.UID && a.state.View().Started {
 		a.restartCore()
@@ -1737,18 +2135,17 @@ func (a *App) saveOverride() {
 }
 
 func (a *App) saveScriptOverride() {
-	current, ok := a.profiles.CurrentMeta()
-	if !ok || a.overrideScript == nil {
+	if a.overrideScript == nil {
 		return
 	}
-	if err := a.profiles.SaveScriptOverride(current.UID, a.overrideScript.Buffer.String()); err != nil {
+	if err := a.profiles.SaveScriptGlobal(a.overrideScript.Buffer.String()); err != nil {
 		a.setError(err)
 		return
 	}
 	a.mu.Lock()
-	a.status = "脚本覆写已保存"
+	a.status = "脚本覆写已保存（对所有订阅生效）"
 	a.mu.Unlock()
-	if a.profiles.Selected() == current.UID && a.state.View().Started {
+	if a.state.View().Started {
 		a.restartCore()
 	} else {
 		a.invalidate()
@@ -1777,6 +2174,8 @@ func (a *App) restoreSystemProxy() {
 		a.setError(err)
 		return
 	}
+	a.clearProxySnapshot()
+	a.stopPAC()
 	a.systemProxy = false
 	a.proxyOwned = false
 	_ = a.settings.Update(func(s *settings.Settings) { s.Proxy.SystemEnabled = false })
@@ -1930,37 +2329,54 @@ func (a *App) setRuleDisabled(index int, disabled bool) {
 func (a *App) uiTheme(p acrylic.Palette) *ui.Theme {
 	th := acrylic.Theme(p)
 	s := a.settings.Get()
+	// Sizes are calibrated for a 100% display at 125% Windows scaling (the
+	// common case) — "comfortable" used to be 13.5px and still read as cramped,
+	// which made the density switch feel like "small" vs "smaller".
+	//
+	// Comfortable is the default and the one that must be readable without
+	// touching the zoom slider; compact is for people who want more rows on
+	// screen, and stays legible rather than becoming 11px.
 	if s.UI.Density == "compact" {
-		th.Spacing = 2.5
-		th.FontSize = 11.5
-		th.Radius = 5
+		th.Spacing = 3
+		th.FontSize = 13
+		th.Radius = 6
 	} else {
-		th.Spacing = 4
-		th.FontSize = 13.5
-		th.Radius = 8
+		th.Spacing = 5
+		th.FontSize = 15.5
+		th.Radius = 9
+	}
+	// The theme's FontSize is the base for elements that do not set their own
+	// size. Do NOT also multiply it by the user's setting: the pages call fs()
+	// for their own sizes, and scaling both compounded to absurd values (a 14px
+	// body size produced ~200px headings).
+	th.FontSize = 11 * a.fontFactor()
+	// Empty keeps MyGo's system font; a name here must exist on the machine or
+	// the text renderer falls back to its default.
+	if s.UI.FontFamily != "" {
+		th.Font = s.UI.FontFamily
 	}
 	return th
 }
 
 func (a *App) pagePad() float32 {
 	if a.settings.Get().UI.Density == "compact" {
-		return 14
+		return 18
 	}
-	return 24
+	return 28
 }
 
 func (a *App) cardPad() float32 {
 	if a.settings.Get().UI.Density == "compact" {
-		return 10
+		return 12
 	}
-	return 16
+	return 18
 }
 
 func (a *App) gap() float32 {
 	if a.settings.Get().UI.Density == "compact" {
-		return 8
+		return 10
 	}
-	return 14
+	return 16
 }
 
 func hasArg(want string) bool {

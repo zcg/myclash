@@ -2,11 +2,9 @@
 
 package platform
 
-import "time"
+import "os"
 
-func KillOtherInstances()                       {}
-func IsSelfExecutable(int) bool                 { return false }
-func IsProcessAlive(int) bool                   { return false }
-func KillPID(int)                               {}
-func WaitForExit(int, time.Duration)            {}
-func StartDetachedRelaunch(time.Duration) error { return ErrUnsupported }
+func IsProcessAlive(int) bool            { return false }
+func IsProcessOfThisExecutable(int) bool { return false }
+func ForceKillPID(int)                   {}
+func ForceQuit()                         { os.Exit(0) }

@@ -96,7 +96,7 @@ func ToolButton(c *ui.Context, p Palette, label string, icon *ui.SVG, disabled b
 		if icon != nil {
 			Icon(c, icon, 15, fg)
 		}
-		ui.Text(c, label).FontSize(TextButton).FontWeight(WeightMedium).SingleLine().TextColor(fg)
+		ui.Text(c, label).FontSize(T(TextButton)).FontWeight(WeightMedium).SingleLine().TextColor(fg)
 	})
 	return btn
 }
@@ -118,7 +118,7 @@ func Button(c *ui.Context, p Palette, label string, disabled bool) ui.Element {
 	btn.Background(bg).Border(1, edge)
 	Fade(btn)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(TextButton).FontWeight(WeightMedium).TextColor(fg)
+		ui.Text(c, label).FontSize(T(TextButton)).FontWeight(WeightMedium).TextColor(fg)
 	})
 	return btn
 }
@@ -141,7 +141,7 @@ func PrimaryButton(c *ui.Context, p Palette, label string, disabled bool) ui.Ele
 	btn.Background(bg).Border(1, edge)
 	Fade(btn)
 	btn.Children(func() {
-		ui.Text(c, label).FontSize(TextButton).FontWeight(WeightMedium).TextColor(fg)
+		ui.Text(c, label).FontSize(T(TextButton)).FontWeight(WeightMedium).TextColor(fg)
 	})
 	return btn
 }
@@ -158,7 +158,7 @@ func Chip(c *ui.Context, p Palette, label string, dot ui.Color) ui.Element {
 		if dot.A > 0 {
 			ui.Box(c).Size(6, 6).Shrink(0).Radius(3).Background(dot)
 		}
-		ui.Text(c, label).FontSize(TextCaption).FontWeight(WeightMedium).
+		ui.Text(c, label).FontSize(T(TextCaption)).FontWeight(WeightMedium).
 			SingleLine().TextColor(p.InkMuted)
 	})
 	return chip
@@ -167,7 +167,7 @@ func Chip(c *ui.Context, p Palette, label string, dot ui.Color) ui.Element {
 // Kbd 是快捷键提示（⌘K）：WashKbd 底，字取最淡的一档。
 func Kbd(c *ui.Context, p Palette, keys string) ui.Element {
 	return ui.Box(c).Shrink(0).Radius(RadiusXS).Padding(1, 5).Background(p.WashKbd).Children(func() {
-		ui.Text(c, keys).FontSize(TextCaption).TextColor(p.InkTertiary)
+		ui.Text(c, keys).FontSize(T(TextCaption)).TextColor(p.InkTertiary)
 	})
 }
 
@@ -262,7 +262,7 @@ func SegmentedText(c *ui.Context, p Palette, selected *int, labels ...string) ui
 			s := parts.Segment(i).Height(22).Padding(0, 10).Radius(RadiusSM).
 				Cursor(ui.CursorPointer).Label(label)
 			segment(c, p, s, i == *selected, func(fg ui.Color) {
-				ui.Text(c, label).FontSize(TextBodySM).FontWeight(WeightMedium).
+				ui.Text(c, label).FontSize(T(TextBodySM)).FontWeight(WeightMedium).
 					SingleLine().TextColor(fg)
 			})
 		}

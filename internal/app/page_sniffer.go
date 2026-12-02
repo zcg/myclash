@@ -9,8 +9,8 @@ import (
 
 func (a *App) pageSniffer(c *ui.Context, p acrylic.Palette) {
 	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, "嗅探").FontSize(24).Bold()
-		ui.Text(c, "从连接中恢复域名；保存后重启内核").FontSize(12).TextColor(p.InkSubtle)
+		ui.Text(c, "嗅探").FontSize(a.fsHead(24)).Bold()
+		ui.Text(c, "从连接中恢复域名；保存后重启内核").FontSize(a.fs(12)).TextColor(p.InkSubtle)
 	})
 	a.errorBar(c, p)
 
@@ -24,7 +24,7 @@ func (a *App) pageSniffer(c *ui.Context, p acrylic.Palette) {
 		})
 		field := func(label string, value *string, width float32) {
 			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, label).FontSize(10).TextColor(p.InkSubtle)
+				ui.Text(c, label).FontSize(a.fs(10)).TextColor(p.InkSubtle)
 				ui.TextInput(c, value).Width(width)
 			})
 		}

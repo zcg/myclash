@@ -3,13 +3,9 @@ package app
 import (
 	_ "embed"
 	"fmt"
-	"os"
-	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
-
-	"myclash/internal/platform"
 )
 
 //go:embed tray.png
@@ -148,47 +144,30 @@ func (a *App) registerHotkeys() {
 }
 
 func (a *App) quitApp() {
-	a.forceQuit = true
 	// Remove the notification icon first; the window and its menu callback can
 	// be the very thing that is stuck.
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	platform.ArmKillWatchdog()
-	// Stop the embedded core so Wintun and its routes are released, but never
-	// let a stuck shutdown keep the process alive. App.Quit depends on the
-	// native event loop finishing; in this path that is exactly what is broken.
-	go func() {
-		a.prepareRestart()
-		os.Exit(0)
-	}()
+	// Quitting is supervised: the watchdog is armed before MyGo's quit request,
+	// and terminates the process if the native loop never returns. See
+	// exit_supervisor.go for why that is necessary.
+	a.beginSupervisedQuit(func() { mygo.App.Quit() }, quitBudget)
 }
 
-// requestRelaunch runs after an update has replaced the binary on disk (or a
-// restored profile needs a fresh process). On macOS MyGo's Relaunch is
-// required to finish its staged update, so we use it there. On Windows and
-// Linux a detached helper starts the new instance only after this process is
-// truly gone: it cannot linger holding the controller port or single-instance
-// lock, and no half-dead process can keep the new one from starting.
+// requestRelaunch restarts the process after an update replaced the binary on
+// disk, or after a restored profile needs a fresh process. MyGo's Relaunch
+// runs the full quit sequence and starts the executable again afterwards; the
+// new instance takes the single-instance lock, so a still-closing old process
+// can no longer race it.
 func (a *App) requestRelaunch() {
-	a.forceQuit = true
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	if runtime.GOOS == "darwin" {
-		mygo.App.Relaunch()
-		return
-	}
-	go a.prepareRestart()
-	platform.ArmKillWatchdog()
-	if err := platform.StartDetachedRelaunch(500 * time.Millisecond); err != nil {
-		a.setError(fmt.Errorf("重启失败，请手动启动 myclash: %w", err))
-		return
-	}
-	// The detached helper starts the new instance only after this PID is
-	// gone. Quit through MyGo so its on-quit handlers release the lock and
-	// the updater can finish any cleanup on disk.
-	mygo.App.Quit()
+	// Relaunch reuses the same supervision: MyGo's relaunch also runs on the
+	// native loop, and a process left behind would hold the single-instance
+	// lock so the new copy could never start.
+	a.beginSupervisedQuit(func() { mygo.App.Relaunch() }, 15*time.Second)
 }

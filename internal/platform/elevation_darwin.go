@@ -13,15 +13,18 @@ import (
 func IsElevated() bool { return os.Geteuid() == 0 }
 
 // RelaunchElevated asks macOS for administrator rights and starts this
-// executable as root after the current process exits. If the user cancels the
-// authorization sheet, the shell command fails and the current process stays
-// alive; the caller can then leave TUN off instead of pretending it is on.
+// executable as root once the current process has exited. If the user cancels
+// the authorization sheet, nothing is killed: the caller keeps running and can
+// report that TUN needs authorization.
 func RelaunchElevated() error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	script := fmt.Sprintf("sleep 0.5; kill -9 %d; nohup %s >/dev/null 2>&1 &", os.Getpid(), shellQuote(exe))
+	pid := os.Getpid()
+	script := fmt.Sprintf(
+		"while kill -0 %d 2>/dev/null; do sleep 0.1; done; nohup %s >/dev/null 2>&1 &",
+		pid, shellQuote(exe))
 	cmd := exec.Command("osascript", "-e", fmt.Sprintf("do shell script %s with administrator privileges", appleString(script)))
 	if err := cmd.Start(); err != nil {
 		return err
@@ -34,6 +37,3 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\'
 func appleString(s string) string {
 	return strconv.Quote(s)
 }
-
-func ForceQuit()       { os.Exit(0) }
-func ArmKillWatchdog() {}

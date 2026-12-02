@@ -31,8 +31,8 @@ func (a *App) pageProfileEditor(c *ui.Context, p acrylic.Palette) {
 			a.baseEdit = nil
 		}
 		ui.Column(c).Gap(2).Children(func() {
-			ui.Textf(c, "编辑 %s", name).FontSize(22).Bold()
-			ui.Text(c, "保存后校验并重新应用；失败保留运行中配置").FontSize(12).TextColor(p.InkSubtle)
+			ui.Textf(c, "编辑 %s", name).FontSize(a.fsHead(22)).Bold()
+			ui.Text(c, "保存后校验并重新应用；失败保留运行中配置").FontSize(a.fs(12)).TextColor(p.InkSubtle)
 		})
 		ui.Spacer(c)
 		if acrylic.PrimaryButton(c, p, "保存并应用", false).Clicked() {

@@ -2,6 +2,8 @@ package acrylic
 
 import (
 	"fmt"
+	"math"
+	"sync/atomic"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -209,4 +211,38 @@ const (
 // hexOf 把颜色写成 "#rrggbb"（WindowOptions.BackgroundColor 要 CSS 语法）。
 func hexOf(c ui.Color) string {
 	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+}
+
+// TextScale lets the app scale the library's own text along with its pages.
+//
+// The pages size their text from the user's setting (app.fs), but this package
+// used fixed tokens (TextButton 12.5, TextCaption 11…). Those two systems
+// drifting apart is why a larger body font looked inconsistent: headings and
+// paragraphs grew, buttons and chips stayed small. The app sets this once per
+// layout, and every token below is read through T().
+var textScale atomicFloat32
+
+type atomicFloat32 struct {
+	v atomic.Uint32
+}
+
+func (a *atomicFloat32) Store(f float32) { a.v.Store(math.Float32bits(f)) }
+func (a *atomicFloat32) Load() float32   { return math.Float32frombits(a.v.Load()) }
+
+// SetTextScale sets the factor applied to this package's text tokens. 1 keeps
+// the design sizes.
+func SetTextScale(f float32) {
+	if f <= 0 || math.IsNaN(float64(f)) {
+		f = 1
+	}
+	textScale.Store(f)
+}
+
+// T scales a text token by the current factor.
+func T(size float32) float32 {
+	f := textScale.Load()
+	if f <= 0 {
+		return size
+	}
+	return size * f
 }

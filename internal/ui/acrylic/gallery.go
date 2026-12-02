@@ -40,7 +40,7 @@ func Gallery(c *ui.Context, p Palette, s *GalleryState) {
 			SearchField(c, p, &s.Filter, "筛选分支")
 			for i, name := range []string{"main", "feature/acrylic", "release/v1"} {
 				Row(c, p, i == s.Selected).Label(name).Children(func() {
-					ui.Text(c, name).FontSize(TextBodySM).TextColor(p.InkMuted).Grow(1)
+					ui.Text(c, name).FontSize(T(TextBodySM)).TextColor(p.InkMuted).Grow(1)
 					if i == 0 {
 						Chip(c, p, "HEAD", p.Ink)
 					}
@@ -62,7 +62,7 @@ func Gallery(c *ui.Context, p Palette, s *GalleryState) {
 				})
 				HeaderStrip(c, p).Label("栏头").Children(func() {
 					Chip(c, p, "M", p.Warning)
-					ui.Text(c, "acrylic/controls.go").Font("monospace").FontSize(TextBodySM).TextColor(p.Ink)
+					ui.Text(c, "acrylic/controls.go").Font("monospace").FontSize(T(TextBodySM)).TextColor(p.Ink)
 					ui.Spacer(c)
 					Checkbox(c, p, &s.Reviewed, "已 review")
 				})
@@ -72,8 +72,8 @@ func Gallery(c *ui.Context, p Palette, s *GalleryState) {
 						SearchField(c, p, &s.Query, "筛选文件")
 						for i, f := range []string{"acrylic.go", "tokens.go", "controls.go"} {
 							Row(c, p, i == 2).Label(f).Children(func() {
-								ui.Text(c, f).FontSize(TextBodySM).TextColor(p.Ink).Grow(1)
-								ui.Text(c, "+12").FontSize(TextCaption).TextColor(p.Success)
+								ui.Text(c, f).FontSize(T(TextBodySM)).TextColor(p.Ink).Grow(1)
+								ui.Text(c, "+12").FontSize(T(TextCaption)).TextColor(p.Success)
 							})
 						}
 					})
@@ -98,14 +98,14 @@ func Gallery(c *ui.Context, p Palette, s *GalleryState) {
 							Background(p.Code).Border(1, p.Hairline).Padding(12).Gap(4).
 							Label("代码画布").Children(func() {
 							for _, line := range []string{"func main() {", "\tacrylic.Gallery(c, p, &s)", "}"} {
-								ui.Text(c, line).Font("monospace").FontSize(TextBodySM).TextColor(p.Ink)
+								ui.Text(c, line).Font("monospace").FontSize(T(TextBodySM)).TextColor(p.Ink)
 							}
 						})
 					})
 				})
 				FooterStrip(c, p).Label("页脚").Children(func() {
-					ui.Text(c, "总计").FontSize(TextCaption).TextColor(p.InkSubtle)
-					ui.Text(c, "+36 −4").Font("monospace").FontSize(TextCaption).TextColor(p.InkMuted)
+					ui.Text(c, "总计").FontSize(T(TextCaption)).TextColor(p.InkSubtle)
+					ui.Text(c, "+36 −4").Font("monospace").FontSize(T(TextCaption)).TextColor(p.InkMuted)
 				})
 			})
 		})
@@ -113,7 +113,7 @@ func Gallery(c *ui.Context, p Palette, s *GalleryState) {
 
 	Modal(c, p, &s.Dialog, func() {
 		ui.Text(c, "对话框是实色浮层").FontSize(16).FontWeight(WeightSemibold).TextColor(p.Ink)
-		ui.Text(c, "里面的控件照样用洗色：洗色不挑底。").FontSize(TextBodySM).TextColor(p.InkMuted)
+		ui.Text(c, "里面的控件照样用洗色：洗色不挑底。").FontSize(T(TextBodySM)).TextColor(p.InkMuted)
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Spacer(c)
 			if Button(c, p, "关闭", false).Clicked() {

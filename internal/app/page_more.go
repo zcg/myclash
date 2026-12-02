@@ -54,7 +54,7 @@ func (a *App) pageConnections(c *ui.Context, p acrylic.Palette) {
 	}
 	sortConnections(a, rows, a.connSortIdx)
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-		ui.Text(c, "排序").FontSize(11).TextColor(p.InkSubtle)
+		ui.Text(c, "排序").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		acrylic.SegmentedText(c, p, &a.connSortIdx, "时间", "上传", "下载", "速率")
 		ui.Spacer(c)
 		ui.Textf(c, "连接 %d · 累计 ↑ %s / ↓ %s", len(rows), format.Bytes(s.ConnUpload), format.Bytes(s.ConnDown)).
@@ -72,7 +72,7 @@ func (a *App) pageConnections(c *ui.Context, p acrylic.Palette) {
 		}
 	}
 	if !processes {
-		ui.Text(c, "进程列为空：到 设置 → 高级内核 把 find-process-mode 设为 Always（会增加连接查找开销）。").FontSize(11).TextColor(p.InkSubtle)
+		ui.Text(c, "进程列为空：到 设置 → 高级内核 把 find-process-mode 设为 Always（会增加连接查找开销）。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 	}
 	ui.Column(c).Height(520).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
 		ui.Table(c, &a.connState, connColumns, len(rows), func(row, col int) {
@@ -88,7 +88,7 @@ func (a *App) pageConnections(c *ui.Context, p acrylic.Palette) {
 				ui.Text(c, strings.Join(conn.Chains, " → ")).SingleLine().Tooltip(strings.Join(conn.Chains, " → "))
 			case 4:
 				up, down := a.connRateFor(conn.ID)
-				ui.Textf(c, "↑%s ↓%s", format.Rate(int64(up)), format.Rate(int64(down))).FontSize(11).SingleLine()
+				ui.Textf(c, "↑%s ↓%s", format.Rate(int64(up)), format.Rate(int64(down))).FontSize(a.fs(11)).SingleLine()
 			case 5:
 				ui.Text(c, format.Bytes(conn.Upload)).SingleLine()
 			case 6:
@@ -226,7 +226,7 @@ func (a *App) pageLogs(c *ui.Context, p acrylic.Palette) {
 	})
 	a.errorBar(c, p)
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "级别").FontSize(11).TextColor(p.InkSubtle)
+		ui.Text(c, "级别").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		acrylic.SegmentedText(c, p, &a.logLevelFilter, "全部", "Debug", "Info", "Warning", "Error")
 	})
 
@@ -253,7 +253,7 @@ func (a *App) pageLogs(c *ui.Context, p acrylic.Palette) {
 	ui.Column(c).Height(520).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
 		ui.List(c, &a.logState, len(rows), func(i int) {
 			e := rows[i]
-			ui.Textf(c, "%-5s %s", e.Type, e.Payload).Font("monospace").FontSize(12).SingleLine()
+			ui.Textf(c, "%-5s %s", e.Type, e.Payload).Font("monospace").FontSize(a.fs(12)).SingleLine()
 		}).Grow(1)
 	})
 }

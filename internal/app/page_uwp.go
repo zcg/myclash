@@ -70,7 +70,7 @@ func (a *App) pageUWP(c *ui.Context, p acrylic.Palette) {
 		return
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Textf(c, "%d 个应用", len(rows)).FontSize(11).TextColor(p.InkSubtle)
+		ui.Textf(c, "%d 个应用", len(rows)).FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		ui.Spacer(c)
 		if acrylic.Button(c, p, "全部允许回环", a.uwpBusy || len(rows) == 0).Clicked() {
 			a.setUWPLoopbackMany(rows, true)
@@ -88,11 +88,11 @@ func (a *App) pageUWP(c *ui.Context, p acrylic.Palette) {
 					if label == "" {
 						label = app.Name
 					}
-					ui.Text(c, label).FontSize(12).Bold().SingleLine()
+					ui.Text(c, label).FontSize(a.fs(12)).Bold().SingleLine()
 					if app.Publisher != "" {
-						ui.Text(c, app.Publisher).FontSize(10).TextColor(p.InkSubtle).SingleLine()
+						ui.Text(c, app.Publisher).FontSize(a.fs(10)).TextColor(p.InkSubtle).SingleLine()
 					}
-					ui.Text(c, app.PackageFullName).FontSize(9).TextColor(p.InkTertiary).SingleLine()
+					ui.Text(c, app.PackageFullName).FontSize(a.fs(9)).TextColor(p.InkTertiary).SingleLine()
 				})
 				if app.Loopback {
 					if acrylic.Button(c, p, "移除回环", false).Clicked() {

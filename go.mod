@@ -5,10 +5,10 @@ go 1.27.3
 tool github.com/egoist/mygo/cmd/mygo
 
 require (
-	github.com/dop251/goja v0.0.0-20261110204830-f493a2b600d6
-	github.com/egoist/mygo v0.9.1
+	github.com/dop251/goja v0.0.0-20261127213540-516d13cfa287
+	github.com/egoist/mygo v0.11.1
 	github.com/metacubex/mihomo v1.19.34
-	golang.org/x/sys v0.48.0
+	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 

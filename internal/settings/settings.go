@@ -56,6 +56,7 @@ type Hotkeys struct {
 type App struct {
 	AutoStartProfile bool   `yaml:"auto_start_profile"` // start the last profile on launch
 	CloseToTray      bool   `yaml:"close_to_tray"`
+	AskOnClose       bool   `yaml:"ask_on_close"`
 	OpenAtLogin      bool   `yaml:"open_at_login"`
 	Language         string `yaml:"language"` // auto | zh-CN | en
 	Notifications    bool   `yaml:"notifications"`
@@ -82,7 +83,15 @@ type UI struct {
 	Theme           string  `yaml:"theme"` // system | light | dark
 	Density         string  `yaml:"density"`
 	MonochromeIcons bool    `yaml:"monochrome_icons"`
-	Scale           float64 `yaml:"scale"`
+	// Scale is retained only so old settings files still parse; the UI no longer
+	// zooms the window (it crashed while dragging, and text size covers the need).
+	Scale float64 `yaml:"scale"`
+	// FontSize scales every text size relative to the density preset: 1 is the
+	// preset's own size. FontFamily is a font name; empty uses the system font.
+	// Both exist because "舒适" was still too small on a 100% display and the
+	// only workaround was the global zoom, which also shrank/overflowed layout.
+	FontSize   float64 `yaml:"font_size"`
+	FontFamily string  `yaml:"font_family"`
 }
 
 type Proxy struct {
@@ -108,6 +117,7 @@ type TUN struct {
 	Enable      bool   `yaml:"enable"`
 	Stack       string `yaml:"stack"` // system | gvisor | mixed | mips
 	Device      string `yaml:"device"`
+	MTU         int    `yaml:"mtu"`
 	AutoRoute   bool   `yaml:"auto_route"`
 	StrictRoute bool   `yaml:"strict_route"`
 	DNSHijack   bool   `yaml:"dns_hijack"`
@@ -142,12 +152,21 @@ const Schema = 1
 
 func boolPtr(v bool) *bool { return &v }
 
+// UI scale bounds, shared with the appearance page.
+const (
+	// Font multiplier around the UI's design sizes. 1 is the design.
+	FontSizeMin     = 1.0
+	FontSizeMax     = 18.0 / 11.0
+	FontSizeDefault = 14.0 / 11.0
+)
+
 func Default() Settings {
 	return Settings{
 		Schema: Schema,
 		App: App{
 			AutoStartProfile: true,
 			CloseToTray:      true,
+			AskOnClose:       false,
 			Language:         "auto",
 			Notifications:    true,
 			AutoCheckUpdates: boolPtr(true),
@@ -164,7 +183,8 @@ func Default() Settings {
 			CardOpacity: 0.3,
 			Theme:       "system",
 			Density:     "comfortable",
-			Scale:       1.25,
+			FontSize:    FontSizeDefault,
+			FontFamily:  "",
 		},
 		Proxy: Proxy{
 			Mode:   "manual",
@@ -204,6 +224,7 @@ func Default() Settings {
 		TUN: TUN{
 			Stack:      DefaultTUNStack,
 			Device:     "myclash",
+			MTU:        9000,
 			AutoRoute:  true,
 			DNSHijack:  true,
 			AutoDetect: true,
@@ -213,9 +234,10 @@ func Default() Settings {
 
 // Store owns settings.yaml. Reads are cheap; writes are atomic and serialized.
 type Store struct {
-	mu   sync.RWMutex
-	path string
-	s    Settings
+	mu      sync.RWMutex
+	path    string
+	s       Settings
+	loadErr error
 }
 
 func NewStore(dir string) (*Store, error) {
@@ -227,9 +249,27 @@ func NewStore(dir string) (*Store, error) {
 	}
 	st := &Store{path: filepath.Join(dir, "settings.yaml"), s: Default()}
 	if err := st.load(); err != nil {
-		return nil, err
+		// A settings file that does not parse must never prevent the app from
+		// opening: the failure happens before any window exists, so the user
+		// would see "it starts and nothing happens" with nothing in the log.
+		// Keep the broken file for inspection and continue with defaults.
+		bad := st.path + ".bad"
+		_ = os.Rename(st.path, bad)
+		st.s = Default()
+		st.loadErr = fmt.Errorf("%w（原文件已备份为 %s）", err, filepath.Base(bad))
+		if saveErr := st.saveLocked(); saveErr != nil {
+			return nil, fmt.Errorf("settings: %v; rewrite %s: %w", err, st.path, saveErr)
+		}
 	}
 	return st, nil
+}
+
+// LoadError reports a settings file that had to be replaced by defaults, so the
+// UI can tell the user instead of silently discarding their configuration.
+func (s *Store) LoadError() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.loadErr
 }
 
 func (s *Store) load() error {
@@ -357,6 +397,13 @@ func normalize(v Settings) Settings {
 	default:
 		v.TUN.Stack = DefaultTUNStack
 	}
+	if v.TUN.Device == "" {
+		v.TUN.Device = "myclash"
+	}
+	// 0 means "unset" in old files; mihomo itself defaults to 9000.
+	if v.TUN.MTU <= 0 || v.TUN.MTU > 65535 {
+		v.TUN.MTU = 9000
+	}
 	if v.UI.Preset != "clear" && v.UI.Preset != "solid" {
 		v.UI.Preset = "glass"
 	}
@@ -374,8 +421,17 @@ func normalize(v Settings) Settings {
 	if v.UI.Density != "compact" {
 		v.UI.Density = "comfortable"
 	}
-	if v.UI.Scale < 1 || v.UI.Scale > 1.25 {
-		v.UI.Scale = 1
+	// 100%–150%. The old 100%–125% cap combined with a 125% default meant the
+	// setting could not make anything bigger, and 100% could not be made larger
+	// when a display needed it.
+	v.UI.Scale = 1
+	// UI.FontSize is a multiplier around the design sizes. Files from the
+	// pixel-era stored 11–16; convert those once so nobody inherits a 16x UI.
+	if v.UI.FontSize >= 2 {
+		v.UI.FontSize = v.UI.FontSize / 11
+	}
+	if v.UI.FontSize < FontSizeMin || v.UI.FontSize > FontSizeMax {
+		v.UI.FontSize = FontSizeDefault
 	}
 	if v.DNS.EnhancedMode != "normal" {
 		v.DNS.EnhancedMode = "fake-ip"

@@ -19,8 +19,8 @@ var providerColumns = []ui.TableColumn{
 
 func (a *App) pageResources(c *ui.Context, p acrylic.Palette) {
 	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, "资源").FontSize(24).Bold()
-		ui.Text(c, "代理提供者与规则提供者；Geo 与 Web 面板在 M2 接入").FontSize(12).TextColor(p.InkSubtle)
+		ui.Text(c, "资源").FontSize(a.fsHead(24)).Bold()
+		ui.Text(c, "代理提供者与规则提供者；Geo 与 Web 面板在 M2 接入").FontSize(a.fs(12)).TextColor(p.InkSubtle)
 	})
 	ui.Row(c).Gap(8).Children(func() {
 		if acrylic.Button(c, p, "刷新", false).Clicked() {
@@ -31,13 +31,13 @@ func (a *App) pageResources(c *ui.Context, p acrylic.Palette) {
 
 	ui.Text(c, "代理提供者").Bold()
 	if len(a.proxyProviders) == 0 {
-		ui.Text(c, "没有代理提供者。").FontSize(11).TextColor(p.InkMuted)
+		ui.Text(c, "没有代理提供者。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 	} else {
 		renderProviders(c, p, &a.proxyProvState, a.proxyProviders, false, a)
 	}
 	ui.Text(c, "规则提供者").Bold()
 	if len(a.ruleProviders) == 0 {
-		ui.Text(c, "没有规则提供者。").FontSize(11).TextColor(p.InkMuted)
+		ui.Text(c, "没有规则提供者。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 	} else {
 		renderProviders(c, p, &a.ruleProvState, a.ruleProviders, true, a)
 	}

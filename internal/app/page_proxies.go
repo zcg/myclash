@@ -19,8 +19,8 @@ func (a *App) pageProxies(c *ui.Context, p acrylic.Palette) {
 	opacity := a.cardOpacity()
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
-			ui.Text(c, "代理").FontSize(24).Bold()
-			ui.Textf(c, "%d 个代理组 · 点击节点卡片切换", len(s.Groups)).FontSize(12).TextColor(p.InkSubtle)
+			ui.Text(c, "代理").FontSize(a.fsHead(24)).Bold()
+			ui.Textf(c, "%d 个代理组 · 点击节点卡片切换", len(s.Groups)).FontSize(a.fs(12)).TextColor(p.InkSubtle)
 		})
 		ui.Spacer(c)
 		acrylic.SearchField(c, p, &a.proxySearch, "搜索组或节点")
@@ -97,11 +97,11 @@ func (a *App) pageProxies(c *ui.Context, p acrylic.Palette) {
 				if acrylic.Button(c, p, label, false).Clicked() {
 					a.proxyExpanded[group] = !expanded
 				}
-				ui.Text(c, group).FontSize(15).Bold().SingleLine()
+				ui.Text(c, group).FontSize(a.fs(15)).Bold().SingleLine()
 				acrylic.Chip(c, p, g.Type, p.InkSubtle)
 				acrylic.Chip(c, p, fmt.Sprintf("%d 节点", len(g.All)), p.InkSubtle)
 				ui.Spacer(c)
-				ui.Text(c, "当前 "+g.Now).FontSize(11).TextColor(p.InkMuted).SingleLine()
+				ui.Text(c, "当前 "+g.Now).FontSize(a.fs(11)).TextColor(p.InkMuted).SingleLine()
 				if acrylic.Button(c, p, "统一测延迟", false).Clicked() {
 					a.testGroupDelay(group)
 				}
@@ -123,7 +123,7 @@ func (a *App) pageProxies(c *ui.Context, p acrylic.Palette) {
 				}
 			})
 			if len(members) > limit {
-				ui.Textf(c, "另有 %d 个节点未显示", len(members)-limit).FontSize(11).TextColor(p.InkSubtle)
+				ui.Textf(c, "另有 %d 个节点未显示", len(members)-limit).FontSize(a.fs(11)).TextColor(p.InkSubtle)
 			}
 		})
 	}
@@ -139,7 +139,7 @@ func (a *App) proxyNodeCard(c *ui.Context, p acrylic.Palette, s core.Snapshot, g
 	}
 	node.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, member).FontSize(12).Bold().SingleLine().Grow(1)
+			ui.Text(c, member).FontSize(a.fs(12)).Bold().SingleLine().Grow(1)
 			if current {
 				acrylic.Chip(c, p, "当前", p.Success)
 			}
@@ -149,7 +149,7 @@ func (a *App) proxyNodeCard(c *ui.Context, p acrylic.Palette, s core.Snapshot, g
 			if typ == "" {
 				typ = "节点"
 			}
-			ui.Text(c, typ).FontSize(10).TextColor(p.InkSubtle).SingleLine()
+			ui.Text(c, typ).FontSize(a.fs(10)).TextColor(p.InkSubtle).SingleLine()
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if ms, ok := a.delayFor(member); ok {
@@ -160,16 +160,16 @@ func (a *App) proxyNodeCard(c *ui.Context, p acrylic.Palette, s core.Snapshot, g
 				case ms >= 200:
 					color = p.Warning
 				}
-				ui.Textf(c, "%d ms", ms).FontSize(12).Bold().TextColor(color)
+				ui.Textf(c, "%d ms", ms).FontSize(a.fs(12)).Bold().TextColor(color)
 			} else if msg, ok := a.delayErrFor(member); ok {
-				ui.Text(c, msg).FontSize(11).TextColor(p.Danger).SingleLine()
+				ui.Text(c, msg).FontSize(a.fs(11)).TextColor(p.Danger).SingleLine()
 			} else {
-				ui.Text(c, "未测延迟").FontSize(10).TextColor(p.InkSubtle)
+				ui.Text(c, "未测延迟").FontSize(a.fs(10)).TextColor(p.InkSubtle)
 			}
 			if mbps, ok := a.speedFor(member); ok {
-				ui.Textf(c, "%.1f Mbps", mbps).FontSize(12).Bold().TextColor(p.Success)
+				ui.Textf(c, "%.1f Mbps", mbps).FontSize(a.fs(12)).Bold().TextColor(p.Success)
 			} else if msg, ok := a.speedErrFor(member); ok {
-				ui.Text(c, msg).FontSize(10).TextColor(p.Danger).SingleLine()
+				ui.Text(c, msg).FontSize(a.fs(10)).TextColor(p.Danger).SingleLine()
 			}
 		})
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -264,14 +264,11 @@ func (a *App) proxyColumns() int {
 		return 3
 	}
 	w, _ := a.win.ContentSize()
-	// Window sizes are in native DIPs; the view lays out at its own zoom.
-	// Ignore an old scale setting from before the UI exposed a zoom control.
-	scale := a.settings.Get().UI.Scale
-	if scale < 1 {
-		scale = 1
-	}
-	content := float64(w)/scale - 260
-	cols := int(content / 300)
+	// The window is never zoomed; only the text grows, so the space taken by
+	// each card scales with the font factor rather than with a window zoom.
+	scale := float64(a.fontFactor())
+	content := float64(w) - 260*scale
+	cols := int(content / (300 * scale))
 	if cols < 2 {
 		cols = 2
 	}

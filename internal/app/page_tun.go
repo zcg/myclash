@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net"
 
@@ -13,8 +14,8 @@ import (
 
 func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 	ui.Column(c).Gap(2).Children(func() {
-		ui.Text(c, "TUN").FontSize(24).Bold()
-		ui.Text(c, "虚拟网卡接管全局流量；开启需要管理员权限").FontSize(12).TextColor(p.InkSubtle)
+		ui.Text(c, "TUN").FontSize(a.fsHead(24)).Bold()
+		ui.Text(c, "虚拟网卡接管全局流量；开启需要管理员权限").FontSize(a.fs(12)).TextColor(p.InkSubtle)
 	})
 	a.errorBar(c, p)
 
@@ -23,12 +24,20 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 		if acrylic.Checkbox(c, p, &a.tunEnable, "启用 TUN").Changed() {
 			a.saveTUN()
 		}
-		ui.Text(c, "栈").FontSize(11).TextColor(p.InkSubtle)
+		ui.Text(c, "栈").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		stack := acrylic.SegmentedText(c, p, &a.tunStackIdx, "System", "GVisor", "Mixed", "Mips")
 		if stack.Changed() {
 			a.saveTUN()
 		}
-		ui.TextInput(c, &a.tunDevice).Label("网卡名").Width(280)
+		ui.Row(c).Gap(12).Children(func() {
+			ui.TextInput(c, &a.tunDevice).Label("网卡名").Width(280)
+			mtuValue := fmt.Sprint(a.tunMTU)
+			ui.TextInput(c, &mtuValue).Label("MTU").Width(120)
+			if n := atoiSafe(mtuValue); n > 0 && n != a.tunMTU {
+				a.tunMTU = n
+				a.saveTUN()
+			}
+		})
 		ui.Row(c).Gap(18).Wrap().Children(func() {
 			if acrylic.Checkbox(c, p, &a.tunAutoRoute, "自动路由").Changed() {
 				a.saveTUN()
@@ -43,29 +52,19 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 				a.saveTUN()
 			}
 		})
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(10).AlignItems(ui.Center).Wrap().Children(func() {
 			if acrylic.PrimaryButton(c, p, "保存并重启内核", false).Clicked() {
 				a.saveTUN()
 				if a.tunEnable && !platform.IsElevated() {
-					if err := platform.RelaunchElevated(); err != nil {
-						a.setError(err)
-					}
+					a.setError(errors.New("TUN 需要管理员权限：请关闭 myclash 后右键「以管理员身份运行」"))
 					return
 				}
 				if a.state.View().Started {
 					a.restartCore()
 				}
 			}
-			if !platform.IsElevated() {
-				if acrylic.Button(c, p, "以管理员身份重启", false).Clicked() {
-					a.tunEnable = true
-					a.saveTUN()
-					if err := platform.RelaunchElevated(); err != nil {
-						a.setError(err)
-					}
-				}
-			}
 		})
+		ui.Text(c, "TUN 需要管理员权限。程序清单已声明需要管理员权限：双击或从开始菜单启动时会请求一次 UAC 确认（UAC 调到最低档则静默通过），之后每次运行都带管理员权限。关闭 TUN 或退出应用时会删除虚拟网卡。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 	})
 
 	diag := a.panel(c, p, a.cardOpacity()).Padding(a.cardPad())
@@ -73,24 +72,53 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, "诊断").Bold()
 		a.tunDiagRow(c, p, "权限", elevationText())
 		a.tunDiagRow(c, p, "协议栈", tunStacks[clampIdx(a.tunStackIdx, len(tunStacks))])
-		if a.tunActive() {
-			a.tunDiagRow(c, p, "内核注入", "已启用 TUN")
-		} else {
-			a.tunDiagRow(c, p, "内核注入", "未启用（需要管理员授权）")
+		switch {
+		case !a.tunEnable:
+			a.tunDiagRow(c, p, "TUN", "未开启")
+		case !platform.IsElevated():
+			a.tunDiagRow(c, p, "TUN", "待管理员授权")
+		case a.state.View().Started && a.tunAdapterSnapshot().Found:
+			a.tunDiagRow(c, p, "TUN", "已生效（虚拟网卡在运行）")
+		case a.state.View().Started:
+			// The core is up but no adapter: do not claim TUN works. This is the
+			// state that used to read "已注入内核" while traffic actually went via
+			// the system proxy.
+			a.tunDiagRow(c, p, "TUN", "未生效（没有虚拟网卡）")
+		default:
+			a.tunDiagRow(c, p, "TUN", "已开启，等内核启动")
 		}
 		a.tunDiagRow(c, p, "内核", startedText(a.state.View().Started))
-		a.tunDiagRow(c, p, "网卡", interfaceText(a.tunDevice))
+		if probe := a.tunAdapterSnapshot(); probe.Found {
+			a.tunDiagRow(c, p, "网卡", probe.summary(a.tunDevice))
+		} else if a.tunEnable && !platform.IsElevated() {
+			a.tunDiagRow(c, p, "网卡", "尚未创建（提权后才会有）")
+		} else if !a.tunEnable {
+			a.tunDiagRow(c, p, "网卡", "已关闭，不占用系统网卡")
+		} else {
+			a.tunDiagRow(c, p, "网卡", probe.summary(a.tunDevice))
+		}
 		a.tunDiagRow(c, p, "系统代理", proxyText(a.systemProxy))
 		if a.tunEnable && !platform.IsElevated() {
-			ui.Text(c, "当前进程没有管理员权限，TUN 启动会被内核拒绝。请点击上方「以管理员身份重启」。").FontSize(11).TextColor(p.Danger)
+			ui.Text(c, "当前进程没有管理员权限，TUN 无法创建虚拟网卡。请关闭 myclash，右键「以管理员身份运行」后重新开启 TUN。").FontSize(a.fs(11)).TextColor(p.InkMuted)
+		}
+		if probe := a.tunAdapterSnapshot(); a.tunActive() && a.state.View().Started && probe.Checked && !probe.Found {
+			ui.Text(c, "内核在运行，但没有找到 TUN 网卡。请查看日志里的 TUN 报错（常见原因：另一个 Clash 客户端占用，或创建网卡被拒绝）。").FontSize(a.fs(11)).TextColor(p.Danger)
+		}
+		if a.scriptOverridesTun() {
+			ui.Text(c, "覆写脚本里设置了 tun 段，脚本优先：这里的开关和网卡名会被脚本覆盖。想去掉脚本的影响，请从脚本中删除对 tun 的赋值。").FontSize(a.fs(11)).TextColor(p.InkMuted)
+		}
+		if probe := a.tunAdapterSnapshot(); probe.Found && probe.Name != a.tunDevice {
+			// The script or mihomo picked a different name than the one in the box.
+			// Saying so avoids the "我改了名字怎么没生效" confusion.
+			ui.Text(c, "实际网卡名是「"+probe.Name+"」，不是设置的「"+a.tunDevice+"」。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 		}
 	})
 }
 
 func (a *App) tunDiagRow(c *ui.Context, p acrylic.Palette, label, value string) {
 	ui.Row(c).Gap(10).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(p.InkSubtle).Width(90)
-		ui.Text(c, value).FontSize(11).TextColor(p.InkMuted)
+		ui.Text(c, label).FontSize(a.fs(11)).TextColor(p.InkSubtle).Width(90)
+		ui.Text(c, value).FontSize(a.fs(11)).TextColor(p.InkMuted)
 	})
 }
 
@@ -104,10 +132,26 @@ func (a *App) saveTUN() {
 		a.tunProxyWasOn = false
 	}
 	stack := tunStacks[clampIdx(a.tunStackIdx, len(tunStacks))]
+	if a.tunMTU <= 0 || a.tunMTU > 65535 {
+		a.tunMTU = 9000
+	}
+	if a.tunDevice == "" {
+		a.tunDevice = "myclash"
+	}
+	// Wintun takes the name straight to WintunCreateAdapter, and the adapter's
+	// GUID is derived from it, so it must be a sane adapter name. Reject what
+	// Windows would reject, with a message the user can act on instead of a
+	// silent failure later.
+	if msg := validateTunDevice(a.tunDevice); msg != "" {
+		a.setError(errors.New(msg))
+		a.invalidate()
+		return
+	}
 	if err := a.settings.Update(func(s *settings.Settings) {
 		s.TUN.Enable = a.tunEnable
 		s.TUN.Stack = stack
 		s.TUN.Device = a.tunDevice
+		s.TUN.MTU = a.tunMTU
 		s.TUN.AutoRoute = a.tunAutoRoute
 		s.TUN.StrictRoute = a.tunStrictRoute
 		s.TUN.DNSHijack = a.tunDNSHijack
@@ -115,9 +159,6 @@ func (a *App) saveTUN() {
 	}); err != nil {
 		a.setError(err)
 		return
-	}
-	if a.tunEnable && !platform.IsElevated() {
-		a.setError(fmt.Errorf("TUN 需要管理员权限：点击「以管理员身份重启」"))
 	}
 	a.invalidate()
 }

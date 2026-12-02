@@ -74,7 +74,7 @@ func (a *App) commandPalette(c *ui.Context, p acrylic.Palette) {
 	}
 	acrylic.Modal(c, p, &a.paletteOpen, func() {
 		ui.Column(c).Width(560).Gap(8).Children(func() {
-			ui.Text(c, "命令面板").FontSize(16).Bold()
+			ui.Text(c, "命令面板").FontSize(a.fs(16)).Bold()
 			input := ui.TextInput(c, &a.paletteQuery).Placeholder("搜索页面或操作").AutoFocus()
 			if input.Changed() {
 				a.paletteIndex = 0
@@ -94,9 +94,9 @@ func (a *App) commandPalette(c *ui.Context, p acrylic.Palette) {
 					item := item
 					row := acrylic.Row(c, p, i == a.paletteIndex)
 					row.Children(func() {
-						ui.Text(c, item.label).FontSize(12).SingleLine().Grow(1)
+						ui.Text(c, item.label).FontSize(a.fs(12)).SingleLine().Grow(1)
 						if item.hint != "" {
-							ui.Text(c, item.hint).FontSize(10).TextColor(p.InkSubtle)
+							ui.Text(c, item.hint).FontSize(a.fs(10)).TextColor(p.InkSubtle)
 						}
 					})
 					if row.Hovered() {
@@ -108,7 +108,7 @@ func (a *App) commandPalette(c *ui.Context, p acrylic.Palette) {
 					}
 				}
 			})
-			ui.Text(c, "Enter 执行首个结果 · Esc 关闭").FontSize(10).TextColor(p.InkSubtle)
+			ui.Text(c, "Enter 执行首个结果 · Esc 关闭").FontSize(a.fs(10)).TextColor(p.InkSubtle)
 		})
 	})
 }

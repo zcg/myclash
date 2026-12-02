@@ -31,6 +31,7 @@ type TUNOptions struct {
 	Enable      bool
 	Stack       string
 	Device      string
+	MTU         int
 	AutoRoute   bool
 	StrictRoute bool
 	DNSHijack   bool
@@ -74,6 +75,9 @@ func (o Options) normalized() Options {
 	if o.LogLevel == "" {
 		o.LogLevel = "info"
 	}
+	if o.TUN.MTU == 0 {
+		o.TUN.MTU = 9000
+	}
 	return o
 }
 
@@ -83,6 +87,9 @@ func (o Options) normalized() Options {
 func (s *Store) Runtime(opts Options) ([]byte, error) {
 	opts = opts.normalized()
 	p, ok := s.Current()
+	if !ok || len(p.Raw) == 0 {
+		return fallback(opts), nil
+	}
 	raw := p.Raw
 	if ov, err := os.ReadFile(s.overridePath(p.UID)); err == nil && len(ov) > 0 {
 		merged, err := Merge(raw, ov)
@@ -90,9 +97,6 @@ func (s *Store) Runtime(opts Options) ([]byte, error) {
 			return nil, err
 		}
 		raw = merged
-	}
-	if !ok || len(p.Raw) == 0 {
-		return fallback(opts), nil
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -106,9 +110,20 @@ func (s *Store) Runtime(opts Options) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: encode runtime: %w", err)
 	}
-	if script, err := s.ScriptOverride(p.UID); err == nil && len(script) > 0 {
-		return ApplyScript(out, script)
+	scripts, err := s.ScriptFor(p.UID)
+	if err != nil {
+		return nil, err
 	}
+	for _, script := range scripts {
+		out, err = ApplyScript(out, script)
+		if err != nil {
+			// A broken script must not silently drop the profile's whole
+			// runtime config; report which file failed and keep the last
+			// good text so the caller can still start the core if it wants.
+			return nil, fmt.Errorf("脚本覆写失败: %w", err)
+		}
+	}
+
 	return out, nil
 }
 
@@ -145,6 +160,10 @@ func inject(doc map[string]any, opts Options) {
 		if opts.TUN.Stack == "" {
 			opts.TUN.Stack = "mips"
 		}
+		// Write every field explicitly. Omitting one inherits a mihomo default
+		// that can differ from what the UI shows (notably dns-hijack, whose
+		// default is non-empty, so leaving the key out made the checkbox do
+		// nothing).
 		tun := map[string]any{
 			"enable":                true,
 			"stack":                 opts.TUN.Stack,
@@ -152,9 +171,16 @@ func inject(doc map[string]any, opts Options) {
 			"auto-route":            opts.TUN.AutoRoute,
 			"strict-route":          opts.TUN.StrictRoute,
 			"auto-detect-interface": opts.TUN.AutoDetect,
+			"mtu":                   opts.TUN.MTU,
+			"gso":                   false,
+			"gso-max-size":          65536,
 		}
 		if opts.TUN.DNSHijack {
 			tun["dns-hijack"] = []string{"any:53"}
+			tun["dns-mode"] = "hijack"
+		} else {
+			tun["dns-hijack"] = []any{}
+			tun["dns-mode"] = "native"
 		}
 		doc["tun"] = tun
 		dns, _ := doc["dns"].(map[string]any)
@@ -163,6 +189,11 @@ func inject(doc map[string]any, opts Options) {
 			doc["dns"] = dns
 		}
 		dns["enable"] = true
+		// The adapter's own address is derived from this range (/30 inside
+		// it), so TUN must not depend on a profile happening to define it.
+		if opts.DNS.FakeIPRange != "" {
+			dns["fake-ip-range"] = opts.DNS.FakeIPRange
+		}
 		if _, ok := dns["nameserver"]; !ok {
 			dns["nameserver"] = []string{"https://223.5.5.5/dns-query"}
 		}

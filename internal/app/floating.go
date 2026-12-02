@@ -54,17 +54,17 @@ func (a *App) floatView(c *ui.Context) {
 		card := acrylic.Panel(c, p, 0.92).Fill().Padding(10)
 		card.Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "myclash").FontSize(11).Bold().TextColor(p.InkSubtle)
+				ui.Text(c, "myclash").FontSize(a.fs(11)).Bold().TextColor(p.InkSubtle)
 				ui.Spacer(c)
 				acrylic.Chip(c, p, format.Rate(s.Down), p.Accent)
 			})
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				acrylic.Icon(c, icons.ArrowDown, 14, p.Accent)
-				ui.Text(c, format.Rate(s.Down)).FontSize(16).Bold().TextColor(p.Ink)
+				ui.Text(c, format.Rate(s.Down)).FontSize(a.fs(16)).Bold().TextColor(p.Ink)
 				acrylic.Icon(c, icons.ArrowUp, 14, p.Success)
-				ui.Text(c, format.Rate(s.Up)).FontSize(14).Bold().TextColor(p.InkMuted)
+				ui.Text(c, format.Rate(s.Up)).FontSize(a.fs(14)).Bold().TextColor(p.InkMuted)
 			})
-			ui.Textf(c, "连接 %d · %s", len(s.Connections), modeLabel(s.Mode)).FontSize(10).TextColor(p.InkSubtle)
+			ui.Textf(c, "连接 %d · %s", len(s.Connections), modeLabel(s.Mode)).FontSize(a.fs(10)).TextColor(p.InkSubtle)
 		})
 	})
 }

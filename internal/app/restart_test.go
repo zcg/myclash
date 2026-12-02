@@ -64,11 +64,12 @@ func TestFinishShutdownRestoresSystemProxyOnlyWhenOwned(t *testing.T) {
 
 type fakeSysProxy struct {
 	restored platform.ProxySnapshot
+	enabled  bool
 }
 
 func (f *fakeSysProxy) Enable(string, int, []string) error { return nil }
 func (f *fakeSysProxy) Disable() error                     { return nil }
-func (f *fakeSysProxy) Enabled() (bool, error)             { return false, nil }
+func (f *fakeSysProxy) Enabled() (bool, error)             { return f.enabled, nil }
 func (f *fakeSysProxy) Snapshot() (platform.ProxySnapshot, error) {
 	return platform.ProxySnapshot{}, nil
 }

@@ -16,21 +16,12 @@ func installGeoData(userData string) error {
 	if err := os.MkdirAll(coreDir, 0o700); err != nil {
 		return err
 	}
-	exe, _ := os.Executable()
-	dirs := []string{filepath.Dir(exe), filepath.Join(userData, "geo"), "resources", "."}
 	for _, name := range []string{"geoip.metadb", "GeoSite.dat"} {
 		dest := filepath.Join(coreDir, name)
 		if st, err := os.Stat(dest); err == nil && st.Size() > 0 {
 			continue
 		}
-		var src string
-		for _, dir := range dirs {
-			candidate := filepath.Join(dir, name)
-			if st, err := os.Stat(candidate); err == nil && st.Size() > 0 {
-				src = candidate
-				break
-			}
-		}
+		src := findBundled(userData, name)
 		if src == "" {
 			continue
 		}
@@ -41,13 +32,42 @@ func installGeoData(userData string) error {
 	return nil
 }
 
+// findBundled looks for a file shipped with the app: next to the executable,
+// in the platform resource directory, in the project's resources directory
+// (development builds run from the repository), and in the user data dir.
+func findBundled(userData, name string) string {
+	exe, _ := os.Executable()
+	exeDir := ""
+	if exe != "" {
+		exeDir = filepath.Dir(exe)
+	}
+	dirs := []string{
+		exeDir,
+		filepath.Join(exeDir, "resources"),
+		"resources",
+		filepath.Join(userData, "resources"),
+		filepath.Join(userData, "geo"),
+		".",
+	}
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if st, err := os.Stat(candidate); err == nil && st.Size() > 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func copyFile(src, dest string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dest), ".geo-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".rich-*")
 	if err != nil {
 		return err
 	}

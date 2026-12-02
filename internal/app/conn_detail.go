@@ -18,22 +18,22 @@ func (a *App) connectionDetailModal(c *ui.Context, p acrylic.Palette) {
 		conn := a.connDetail
 		up, down := a.connRateFor(conn.ID)
 		ui.Column(c).Width(620).Gap(6).Children(func() {
-			ui.Text(c, "连接详情").FontSize(16).Bold()
-			ui.Text(c, connHost(conn)).FontSize(13).Bold()
-			ui.Textf(c, "%s → %s", sourceAddress(conn), destinationAddress(conn)).FontSize(11).TextColor(p.InkSubtle)
+			ui.Text(c, "连接详情").FontSize(a.fs(16)).Bold()
+			ui.Text(c, connHost(conn)).FontSize(a.fs(13)).Bold()
+			ui.Textf(c, "%s → %s", sourceAddress(conn), destinationAddress(conn)).FontSize(a.fs(11)).TextColor(p.InkSubtle)
 			ui.Divider(c)
-			detailRow(c, p, "进程", connProcess(conn))
+			detailRow(c, p, a.fontFactor(), "进程", connProcess(conn))
 			if conn.Metadata.ProcessPath != "" {
-				detailRow(c, p, "进程路径", conn.Metadata.ProcessPath)
+				detailRow(c, p, a.fontFactor(), "进程路径", conn.Metadata.ProcessPath)
 			}
-			detailRow(c, p, "网络/类型", strings.TrimSpace(conn.Metadata.Network+" "+conn.Metadata.Type))
-			detailRow(c, p, "规则", conn.Rule)
-			detailRow(c, p, "策略链", strings.Join(conn.Chains, " → "))
-			detailRow(c, p, "上传", format.Bytes(conn.Upload))
-			detailRow(c, p, "下载", format.Bytes(conn.Download))
-			detailRow(c, p, "实时", fmt.Sprintf("↑ %s  ↓ %s", format.Rate(int64(up)), format.Rate(int64(down))))
-			detailRow(c, p, "持续时间", time.Since(conn.Start).Round(time.Second).String())
-			detailRow(c, p, "连接 ID", conn.ID)
+			detailRow(c, p, a.fontFactor(), "网络/类型", strings.TrimSpace(conn.Metadata.Network+" "+conn.Metadata.Type))
+			detailRow(c, p, a.fontFactor(), "规则", conn.Rule)
+			detailRow(c, p, a.fontFactor(), "策略链", strings.Join(conn.Chains, " → "))
+			detailRow(c, p, a.fontFactor(), "上传", format.Bytes(conn.Upload))
+			detailRow(c, p, a.fontFactor(), "下载", format.Bytes(conn.Download))
+			detailRow(c, p, a.fontFactor(), "实时", fmt.Sprintf("↑ %s  ↓ %s", format.Rate(int64(up)), format.Rate(int64(down))))
+			detailRow(c, p, a.fontFactor(), "持续时间", time.Since(conn.Start).Round(time.Second).String())
+			detailRow(c, p, a.fontFactor(), "连接 ID", conn.ID)
 			ui.Row(c).Gap(8).Children(func() {
 				if acrylic.Button(c, p, "复制详情", false).Clicked() {
 					mygo.Clipboard.WriteText(connectionText(conn, up, down))
@@ -51,10 +51,10 @@ func (a *App) connectionDetailModal(c *ui.Context, p acrylic.Palette) {
 	})
 }
 
-func detailRow(c *ui.Context, p acrylic.Palette, label, value string) {
+func detailRow(c *ui.Context, p acrylic.Palette, scale float32, label, value string) {
 	ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(p.InkSubtle).Width(90)
-		ui.Text(c, value).FontSize(11).TextColor(p.Ink)
+		ui.Text(c, label).FontSize(scale * 11).TextColor(p.InkSubtle).Width(90)
+		ui.Text(c, value).FontSize(scale * 11).TextColor(p.Ink)
 	})
 }
 
