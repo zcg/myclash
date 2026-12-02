@@ -13,7 +13,7 @@ func TestHasDeviceSuffix(t *testing.T) {
 		device string
 		want   bool
 	}{
-		{"myclash", "myclash", false},  // exact is pass 1, not a suffix
+		{"myclash", "myclash", false}, // exact is pass 1, not a suffix
 		{"myclash 2", "myclash", true},
 		{"myclash 10", "myclash", true},
 		{"myclash#3", "myclash", true},

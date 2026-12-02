@@ -81,9 +81,9 @@ func (o Options) normalized() Options {
 	return o
 }
 
-// Runtime builds the config the core actually reads. It is intentionally
-// minimal for the first slice: base profile + app-injected fields. Merge and
-// script overrides are added in the next slice.
+// Runtime builds the config the core actually reads. It applies the full
+// profile chain in order: base profile bytes → merge override → app-injected
+// fields → script overrides, yielding the final YAML text.
 func (s *Store) Runtime(opts Options) ([]byte, error) {
 	opts = opts.normalized()
 	p, ok := s.Current()

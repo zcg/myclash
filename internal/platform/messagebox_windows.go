@@ -9,8 +9,8 @@ import (
 )
 
 var (
-	user32           = windows.NewLazySystemDLL("user32.dll")
-	procMessageBoxW  = user32.NewProc("MessageBoxW")
+	user32          = windows.NewLazySystemDLL("user32.dll")
+	procMessageBoxW = user32.NewProc("MessageBoxW")
 )
 
 const (
