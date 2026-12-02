@@ -43,7 +43,7 @@ TUN 需要创建虚拟网卡并改路由，必须管理员权限。由于界面�
 | 运行中 | 只读探测，不做修改 | `probeTUNAdapter` |
 | 关闭 TUN | 删除 myclash 的 Wintun 设备 | `cleanupTunAdapter("关闭 TUN")` |
 | 退出应用 | 内核停止后删除设备 | `finishShutdown` |
-| 强制退出 | 看门狗终止进程前删除设备 | `armExitWatchdog` |
+| 强制退出 | 看门狗终止进程前删除设备 | `beginSupervisedQuit` |
 | 异常崩溃 | 下次启动时由“启动前”那一步清理 | `RemoveStaleTunAdapters` |
 
 ### 只删自己的设备

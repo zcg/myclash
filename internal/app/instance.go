@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,9 +80,13 @@ func (a *App) startInstanceServer(dir string) error {
 		Token:   token,
 		Version: mygo.App.Version(),
 	}
-	data, _ := json.Marshal(info)
+	data, err := json.Marshal(info)
+	if err != nil {
+		ln.Close()
+		return err
+	}
 	path := filepath.Join(dir, instanceFile)
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
 		ln.Close()
 		return err
 	}
@@ -107,7 +112,7 @@ func (s *instanceServer) serve(a *App) {
 				return
 			}
 			fields := strings.Fields(strings.TrimSpace(line))
-			if len(fields) != 2 || fields[1] != s.info.Token {
+			if len(fields) != 2 || !tokenEqual(fields[1], s.info.Token) {
 				_, _ = conn.Write([]byte("denied\n"))
 				return
 			}
@@ -149,6 +154,42 @@ func randomToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+// tokenEqual compares two tokens without leaking their contents through timing.
+// A plain != returns on the first differing byte, which lets a local attacker
+// recover the token one byte at a time from connection latency.
+func tokenEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// writeFileAtomic replaces path with data via a temp file in the same directory
+// and a rename. A plain os.WriteFile truncates first, so a crash or a concurrent
+// launch could leave a half-written instance.json behind and the next start
+// would read garbage instead of falling back to "no instance running".
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // no-op once the rename succeeds
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // instanceReply is what a later launch learns about the running instance.

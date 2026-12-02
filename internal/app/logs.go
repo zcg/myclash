@@ -50,8 +50,15 @@ func (a *App) openLogFile(userData string) {
 	if err != nil {
 		return
 	}
+	// Seed the byte counter with the file's current size so an existing log is
+	// capped correctly after a restart.
+	var size int64
+	if st, statErr := f.Stat(); statErr == nil {
+		size = st.Size()
+	}
 	a.logMu.Lock()
 	a.logFile = f
+	a.logBytes = size
 	a.logMu.Unlock()
 }
 
@@ -62,7 +69,9 @@ func (a *App) writeLogFile(e core.LogEntry) {
 		return
 	}
 	line := fmt.Sprintf("%s\t%s\t%s\n", time.Now().Format(time.RFC3339), e.Type, e.Payload)
-	_, _ = a.logFile.WriteString(line)
+	if _, err := a.logFile.WriteString(line); err == nil {
+		a.logBytes += int64(len(line))
+	}
 
 	a.mu.Lock()
 	maxBytes := int64(a.logMaxMB) << 20
@@ -70,11 +79,16 @@ func (a *App) writeLogFile(e core.LogEntry) {
 	if maxBytes <= 0 {
 		return
 	}
-	if st, err := a.logFile.Stat(); err == nil && st.Size() > maxBytes {
+	// Compare against the running byte count instead of calling Stat on every
+	// line: logs are written on the kernel's hot path, and a syscall per entry
+	// showed up as measurable overhead while the proxy was busy.
+	if a.logBytes > maxBytes {
 		// The policy is "clear when the cap is reached", not an ever-growing
 		// chain of rotated files.
-		_ = a.logFile.Truncate(0)
-		_, _ = a.logFile.Seek(0, 0)
+		if err := a.logFile.Truncate(0); err == nil {
+			_, _ = a.logFile.Seek(0, 0)
+			a.logBytes = 0
+		}
 	}
 }
 
@@ -82,11 +96,16 @@ func (a *App) clearLogs() {
 	a.state.ClearLogs()
 	a.logMu.Lock()
 	if a.logFile != nil {
-		_ = a.logFile.Truncate(0)
-		_, _ = a.logFile.Seek(0, 0)
+		if err := a.logFile.Truncate(0); err == nil {
+			_, _ = a.logFile.Seek(0, 0)
+			a.logBytes = 0
+		}
 	}
 	a.logMu.Unlock()
 	if a.dataDir != "" {
+		// A core.log.1 can survive from the older rotation scheme; removing it
+		// keeps "clear logs" honest instead of leaving a stale file the user
+		// can never see in the UI.
 		_ = os.Remove(filepath.Join(a.dataDir, "logs", "core.log.1"))
 	}
 }
@@ -120,6 +139,11 @@ func (a *App) cleanupLogs() {
 	_ = enforceLogSize(path, int64(maxMB)<<20)
 	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 		a.logFile = f
+		var size int64
+		if st, statErr := f.Stat(); statErr == nil {
+			size = st.Size()
+		}
+		a.logBytes = size
 	}
 	a.logMu.Unlock()
 	a.invalidate()

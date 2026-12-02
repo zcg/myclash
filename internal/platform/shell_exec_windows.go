@@ -86,16 +86,21 @@ var _ = strings.TrimSpace
 var _ = syscall.Getpid
 
 // quoteParams joins arguments for ShellExecute's lpParameters. The parameter
-// string is plain command-line text, not PowerShell, so double quotes are the
-// correct quoting.
+// string is plain command-line text, not PowerShell, so the CommandLineToArgvW
+// quoting rules apply. Delegate to syscall.EscapeArg instead of hand-rolling.
+//
+// The old implementation was right about a quote in the middle of an argument
+// ("a\"b" does parse as a single argument, because one backslash before a
+// quote is the odd-count case that yields a literal quote), but it was wrong
+// elsewhere: an argument ending in a backslash produced a trailing \" that
+// consumed the closing quote and left the line unterminated, and an argument
+// containing a backslash-quote pair produced \\" which Windows reads as a
+// real quote toggle, splitting the argument. That path feeds the elevated
+// launcher, so a mangled argument would reach an administrator process.
 func quoteParams(args []string) string {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
-		if a == "" || strings.ContainsAny(a, " \t\"") {
-			out = append(out, `"`+strings.ReplaceAll(a, `"`, `\"`)+`"`)
-			continue
-		}
-		out = append(out, a)
+		out = append(out, syscall.EscapeArg(a))
 	}
 	return strings.Join(out, " ")
 }

@@ -47,10 +47,15 @@ executor.ParseWithBytes      启动前校验
 
 - 端口越界回落默认值。
 - `mode`、`log-level` 归一化。
-- TUN 块写全部字段（`mtu`、`gso`、`dns-mode`、`dns-hijack`、`fake-ip-range`、`route-address`…），
+- TUN 块写全部字段（`mtu`、`gso`、`dns-mode`、`dns-hijack`、`auto-route`、`strict-route`…），
   避免 mihomo 默认值悄悄改变行为。
 
 TUN 只在 `a.tunActive()`（勾选 TUN **且** 进程已提权）时写入 `enable: true`。
+
+注意 `controller` 与 `secret` **不写进 Runtime YAML**。它们由 `internal/core/embedded.go`
+在调用 `hub.Parse` 时通过 `hub.WithExternalController(...)` 和 `hub.WithSecret(...)`
+传入，端口与 secret 在 `NewEmbedded` 里生成。写进 YAML 会让它们和内存里的 endpoint 出现
+两份来源，重启后对不上。
 
 ## 规则集本地缓存
 

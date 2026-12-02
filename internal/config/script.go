@@ -28,13 +28,28 @@ func ApplyScript(base, script []byte) ([]byte, error) {
 	}
 	vm := goja.New()
 	_ = vm.Set("console", map[string]any{"log": func(...any) {}})
-	_, _ = vm.RunString(string(script))
+
+	// The interrupt must cover the whole script, not just main(): a top-level
+	// `while (true) {}` never reaches the main() call, and without a timer here
+	// RunString would spin forever and hang the config pipeline on the startup
+	// path. ClearInterrupt afterwards so a transient timeout does not poison
+	// later calls on the same VM.
+	timer := time.AfterFunc(2*time.Second, func() { vm.Interrupt("script timeout") })
+	defer func() {
+		timer.Stop()
+		vm.ClearInterrupt()
+	}()
+
+	// Report the real syntax/runtime error from the top level. Discarding it
+	// turned every malformed script into the misleading "define function main",
+	// which sent users hunting for a missing main() instead of a broken line.
+	if _, err := vm.RunString(string(script)); err != nil {
+		return nil, fmt.Errorf("script: %w", err)
+	}
 	main, ok := goja.AssertFunction(vm.Get("main"))
 	if !ok {
 		return nil, errors.New("script: define function main(config)")
 	}
-	timer := time.AfterFunc(2*time.Second, func() { vm.Interrupt("script timeout") })
-	defer timer.Stop()
 	value, err := main(goja.Undefined(), vm.ToValue(doc))
 	if err != nil {
 		return nil, fmt.Errorf("script: %w", err)

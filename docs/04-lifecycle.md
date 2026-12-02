@@ -38,7 +38,8 @@ a.win.Hide()
 4. 移除托盘图标。
 5. `finishShutdown`：关日志、关控制 socket、**删除 TUN 网卡**。
 
-随后有 6 秒看门狗：若原生事件循环没退，先删网卡再 `TerminateProcess`。
+随后有 3 秒看门狗（`quitBudget`）：若原生事件循环没退，先删网卡再 `TerminateProcess`。
+前一半预算分给清理，超时就记一条 warning 继续结束进程，不让卡住的清理决定能否退出。
 
 ## 僵死进程
 

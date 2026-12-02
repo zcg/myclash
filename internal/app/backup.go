@@ -67,19 +67,26 @@ func (a *App) openDataDir() {
 	}
 }
 
+// resetData wipes the user data directory. The removal error must not be
+// swallowed: relaunching on top of a half-deleted directory mixes stale
+// profiles, settings and logs into what the user was told would be a clean
+// slate, and the next launch then fails in confusing ways.
 func (a *App) resetData() {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:  a.win,
 		Type:    mygo.MessageWarning,
 		Title:   "重置 myclash",
-		Message: "删除所有配置、订阅和设置？",
+		Message: "删除所有配置、设置和缓存？",
 		Detail:  "此操作不可撤销。备份文件不会被删除。",
 		Buttons: []string{"取消", "重置"},
 	})
 	if err != nil || res.Button != 1 {
 		return
 	}
-	_ = os.RemoveAll(a.dataDir)
+	if err := os.RemoveAll(a.dataDir); err != nil {
+		a.setError(fmt.Errorf("重置失败，数据未完全删除: %w", err))
+		return
+	}
 	a.requestRelaunch()
 }
 

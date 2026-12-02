@@ -116,6 +116,10 @@ type App struct {
 	forceQuit        atomic.Bool
 	logFile          *os.File
 	logMu            sync.Mutex
+	// logBytes tracks how much this process has written since the file was
+	// opened or last cleared, so the size cap can be enforced without an
+	// os.Stat syscall on every single log line.
+	logBytes         int64
 	paintMu          sync.Mutex
 	lastTrafficPaint time.Time
 	lastConnPaint    time.Time
