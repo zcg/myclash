@@ -6,8 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/egoist/mygo"
+
+	"myclash/internal/platform"
 )
 
 func (a *App) backupData() {
@@ -35,6 +38,26 @@ func (a *App) restoreData() {
 	})
 	if err != nil || len(paths) == 0 {
 		return
+	}
+	hasScripts, err := backupHasScripts(paths[0])
+	if err != nil {
+		a.setError(err)
+		return
+	}
+	if hasScripts {
+		// A backup can carry overrides/global.js, which runs on every config
+		// build. Restoring it silently would be a script-execution path; ask.
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  a.win,
+			Type:    mygo.MessageWarning,
+			Title:   "备份包含脚本",
+			Message: "这个备份包含覆写脚本，恢复后会在每次构建配置时执行。",
+			Detail:  "只恢复你自己制作或信任的备份。继续恢复？",
+			Buttons: []string{"取消", "恢复"},
+		})
+		if err != nil || res.Button != 1 {
+			return
+		}
 	}
 	if err := unzipInto(paths[0], a.dataDir); err != nil {
 		a.setError(err)
@@ -145,17 +168,80 @@ func zipOne(zw *zip.Writer, root, path string) error {
 	return err
 }
 
+// restoreAllowList is the set of paths a backup may write.
+//
+// A backup is an untrusted file (it can come from a shared drive, a chat or a
+// hijacked WebDAV account). The old code accepted any local path, so a crafted
+// zip could replace overrides/global.js — the script that runs on every config
+// build — and get arbitrary JavaScript executed on the next start. Restoring is
+// allowed to bring back user data, never to introduce files the app executes
+// without the user's explicit action.
+var restoreAllowList = []string{
+	"settings.yaml",
+	"profiles.yaml",
+	"window-state.json",
+	"traffic.jsonl",
+	"overrides/",
+	"profiles/",
+}
+
+// restoreAllowed reports whether a zip entry may be written.
+//
+// `overrides/` and `profiles/` are user data (override YAML, scripts, profile
+// YAML) and are restored, but the restore is announced to the user so a script
+// that changes behaviour is not silent. Executables, DLLs and anything outside
+// the known layout are refused.
+func restoreAllowed(name string) bool {
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(name)))
+	if clean == "." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return false
+	}
+	for _, prefix := range restoreAllowList {
+		if strings.HasSuffix(prefix, "/") {
+			if strings.HasPrefix(clean, prefix) && len(clean) > len(prefix) {
+				ext := strings.ToLower(filepath.Ext(clean))
+				switch ext {
+				case ".exe", ".dll", ".bat", ".cmd", ".ps1", ".scr", ".com", ".msi":
+					return false
+				}
+				return true
+			}
+			continue
+		}
+		if clean == prefix {
+			return true
+		}
+	}
+	return false
+}
+
+// maxRestoreSize bounds the total uncompressed size, so a zip bomb cannot fill
+// the disk. Backups of real data are a few MB.
+const maxRestoreSize = 256 << 20
+
 func unzipInto(src, dst string) error {
 	r, err := zip.OpenReader(src)
 	if err != nil {
 		return err
 	}
 	defer r.Close()
+
+	var total int64
 	for _, f := range r.File {
-		path := filepath.Join(dst, filepath.FromSlash(f.Name))
 		if !filepath.IsLocal(filepath.FromSlash(f.Name)) {
 			return fmt.Errorf("备份包含非法路径 %q", f.Name)
 		}
+		if !restoreAllowed(f.Name) {
+			return fmt.Errorf("备份包含不应恢复的文件 %q（只允许设置、配置与覆写）", f.Name)
+		}
+		total += int64(f.UncompressedSize64)
+		if total > maxRestoreSize {
+			return fmt.Errorf("备份解压后超过 %d MB，已拒绝", maxRestoreSize>>20)
+		}
+	}
+
+	for _, f := range r.File {
+		path := filepath.Join(dst, filepath.FromSlash(f.Name))
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(path, 0o700); err != nil {
 				return err
@@ -174,12 +260,37 @@ func unzipInto(src, dst string) error {
 			rc.Close()
 			return err
 		}
-		_, err = io.Copy(out, rc)
+		// Copy at most the advertised size plus one byte, so a zip whose header
+		// lies about its size cannot write more than the budget allowed.
+		n, err := io.CopyN(out, rc, int64(f.UncompressedSize64)+1)
 		rc.Close()
 		out.Close()
-		if err != nil {
+		if err != nil && err != io.EOF {
 			return err
+		}
+		if n > int64(f.UncompressedSize64) {
+			return fmt.Errorf("备份文件 %q 大小与声明不符", f.Name)
+		}
+		if path == filepath.Join(dst, "settings.yaml") || path == filepath.Join(dst, "profiles.yaml") {
+			_ = platform.HardenFile(path)
 		}
 	}
 	return nil
+}
+
+// backupHasScripts reports whether a backup carries JavaScript overrides, which
+// execute on every config build and therefore deserve an explicit confirmation.
+func backupHasScripts(src string) (bool, error) {
+	r, err := zip.OpenReader(src)
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		name := filepath.ToSlash(f.Name)
+		if strings.HasPrefix(name, "overrides/") && strings.HasSuffix(strings.ToLower(name), ".js") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
