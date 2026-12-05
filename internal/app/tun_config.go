@@ -39,11 +39,12 @@ func tunDeviceNamesFromConfig(raw []byte, configured string) []string {
 		} `yaml:"tun"`
 	}
 	if err := yaml.Unmarshal(raw, &doc); err == nil && doc.TUN.Enable {
-		add(doc.TUN.Device)
 		// An empty device means mihomo calculates a name itself, and on Windows
-		// that is "Meta" (see sing_tun's InterfaceName).
-		if strings.TrimSpace(doc.TUN.Device) == "" {
-			add(tunDefaultName)
+		// that is "Meta". It is deliberately not added: "Meta" belongs to every
+		// sing-tun client, so it can be observed but never deleted. A script that
+		// names it explicitly is dropped for the same reason.
+		if device := strings.TrimSpace(doc.TUN.Device); device != tunDefaultName {
+			add(device)
 		}
 	}
 	add(configured)

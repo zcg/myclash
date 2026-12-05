@@ -5,21 +5,8 @@ package platform
 import (
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
-	"time"
 )
-
-// adapterGUIDCache keeps the last result briefly: the probe runs in a loop while
-// a TUN adapter is being created, and spawning PowerShell every 400ms is both
-// slow and noisy on the machine.
-var (
-	adapterGUIDMu     sync.Mutex
-	adapterGUIDAt     time.Time
-	adapterGUIDCached map[string]string
-)
-
-const adapterGUIDTTL = 1500 * time.Millisecond
 
 // AdapterGUIDMap returns network adapter name → interface GUID as Windows
 // reports it.
@@ -29,39 +16,14 @@ const adapterGUIDTTL = 1500 * time.Millisecond
 // rename the adapter, and a name alone can collide with another client's
 // adapter. The GUID is the identity Wintun itself uses when creating it.
 func AdapterGUIDMap() map[string]string {
-	adapterGUIDMu.Lock()
-	if adapterGUIDCached != nil && time.Since(adapterGUIDAt) < adapterGUIDTTL {
-		cached := adapterGUIDCached
-		adapterGUIDMu.Unlock()
-		return cached
-	}
-	adapterGUIDMu.Unlock()
-
-	out, err := runHidden("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-Command", `Get-NetAdapter | ForEach-Object { $_.Name + "|" + $_.InterfaceGuid }`)
+	list, err := adapterGUIDList()
 	if err != nil {
 		return nil
 	}
-	m := make(map[string]string)
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "|", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		name := strings.TrimSpace(parts[0])
-		guid := strings.TrimSpace(parts[1])
-		if name != "" && guid != "" {
-			m[name] = guid
-		}
+	m := make(map[string]string, len(list))
+	for _, a := range list {
+		m[a.Name] = a.GUID
 	}
-	adapterGUIDMu.Lock()
-	adapterGUIDCached = m
-	adapterGUIDAt = time.Now()
-	adapterGUIDMu.Unlock()
 	return m
 }
 
@@ -72,13 +34,12 @@ func AdapterGUIDExists(guid string) bool {
 	if guid == "" {
 		return false
 	}
-	out, err := runHidden("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-Command", `Get-NetAdapter | ForEach-Object { $_.InterfaceGuid }`)
+	list, err := adapterGUIDList()
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(out, "\n") {
-		if strings.EqualFold(strings.TrimSpace(line), guid) {
+	for _, a := range list {
+		if strings.EqualFold(a.GUID, guid) {
 			return true
 		}
 	}

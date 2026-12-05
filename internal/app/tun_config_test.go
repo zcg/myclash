@@ -17,16 +17,18 @@ func TestTunDeviceNamesFromConfig(t *testing.T) {
 		want       []string
 	}{
 		{
-			name:       "script dropped device: mihomo's own default is included",
+			name:       "script dropped device: mihomo's default is not deletable",
 			raw:        "tun:\n  enable: true\n  stack: mips\n",
 			configured: "myclash",
-			want:       []string{"Meta", "myclash"},
+			want:       []string{"myclash"},
 		},
 		{
-			name:       "script set its own device",
+			// A script may name the shared default, but that name belongs to
+			// every sing-tun client, so it is never a deletion candidate.
+			name:       "script set the shared default",
 			raw:        "tun:\n  enable: true\n  device: Meta\n",
 			configured: "myclash",
-			want:       []string{"Meta", "myclash"},
+			want:       []string{"myclash"},
 		},
 		{
 			name:       "app device survives: no duplicate Meta",
@@ -80,8 +82,8 @@ func TestTunCleanupNamesPrefersLiveAdapter(t *testing.T) {
 
 	a.rememberTUNAdapterName("Meta")
 	got := a.tunCleanupNames()
-	if len(got) != 2 || got[0] != "Meta" || got[1] != "myclash" {
-		t.Fatalf("after observing Meta: %v, want [Meta myclash]", got)
+	if len(got) != 1 || got[0] != "myclash" {
+		t.Fatalf("after observing Meta: %v, want [myclash] (Meta is never deletable)", got)
 	}
 
 	// Observing the configured name must not produce a duplicate entry.

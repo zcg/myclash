@@ -84,11 +84,11 @@ func (a *App) startCoreWorker(gen int) {
 		// stayed, and the next start failed on the leftover device.
 		//
 		// This runs on the start worker, before the core starts, so the adapter
-		// being removed cannot be one that this process is using.
-		for _, name := range tunDeviceNamesFromConfig(raw, a.tunDevice) {
-			if err := platform.RemoveStaleTunAdapters(name); err != nil {
-				a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
-			}
+		// being removed cannot be one that this process is using. Only names this
+		// app wrote into the config are candidates; mihomo's shared fallback name
+		// ("Meta") is never deleted.
+		if err := platform.RemoveStaleTunAdapters(tunDeviceNamesFromConfig(raw, a.tunDevice)...); err != nil {
+			a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
 		}
 	}
 	embedded, err := core.NewEmbedded(core.Home(a.dataDir), a.settings.Get().Core.ControllerPort)

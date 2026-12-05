@@ -82,8 +82,14 @@ func init() {
 }
 
 // tunCandidateNames lists every name the adapter may have, in priority order.
+//
 // The configured name comes first; mihomo's own default follows, because it
 // ignores the configured name whenever it decides to calculate one itself.
+//
+// Probing is read-only, so "Meta" is fine here: if mihomo fell back to it, the
+// UI should show the adapter. Cleanup must NOT use this list: "Meta" is the
+// default of every sing-tun based client, so deleting it deletes a stranger's
+// tunnel. tunCleanupNames is the deletion list.
 func tunCandidateNames(device string) []string {
 	names := make([]string, 0, 3)
 	add := func(n string) {
@@ -141,29 +147,11 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 		return info
 	}
 
-	// Fallback, only when the GUID table is unavailable: match by name.
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return info
-	}
-	for _, name := range candidates {
-		for _, iface := range ifaces {
-			if iface.Name == name {
-				addrs, _ := iface.Addrs()
-				return fillTUNInfo(info, iface, addrs)
-			}
-		}
-	}
-	// Numbered variants ("Meta 2", "myclash 2"), how Windows disambiguates
-	// duplicate adapter names.
-	for _, name := range candidates {
-		for _, iface := range ifaces {
-			if hasDeviceSuffix(iface.Name, name) {
-				addrs, _ := iface.Addrs()
-				return fillTUNInfo(info, iface, addrs)
-			}
-		}
-	}
+	// The GUID table is the only authority. When it cannot be read, matching by
+	// name would report another client's "Meta" as ours: anyone running a
+	// sing-tun client has an adapter with that name. The probe reports "not
+	// confirmed" instead of guessing, so the UI never claims a tunnel that may
+	// belong to someone else.
 	return info
 }
 
@@ -189,12 +177,9 @@ func probeTUNByName(name string) tunAdapterInfo {
 		}
 		return info
 	}
-	iface, err := net.InterfaceByName(name)
-	if err != nil {
-		return info
-	}
-	addrs, _ := iface.Addrs()
-	return fillTUNInfo(info, *iface, addrs)
+	// No reliable GUID table: do not fall back to the name, for the same reason
+	// as probeTUNAdapter.
+	return info
 }
 
 func fillTUNInfo(info tunAdapterInfo, iface net.Interface, addrs []net.Addr) tunAdapterInfo {

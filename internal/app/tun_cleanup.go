@@ -25,8 +25,12 @@ import (
 
 // rememberTUNAdapterName records the adapter name this run actually created, so
 // cleanup can target it even when it differs from the configured name.
+//
+// The fallback name is rejected: recording "Meta" is what made cleanup delete
+// another client's adapter, and "Meta" is not an identity (every sing-tun client
+// uses it).
 func (a *App) rememberTUNAdapterName(name string) {
-	if name == "" {
+	if name == "" || name == tunDefaultName {
 		return
 	}
 	a.mu.Lock()
@@ -47,7 +51,10 @@ func (a *App) tunCleanupNames() []string {
 
 	names := make([]string, 0, 3)
 	add := func(n string) {
-		if n == "" {
+		// "Meta" is every sing-tun client's default name, so a device with that
+		// name is at least as likely to be someone else's. It is observable but
+		// never deletable.
+		if n == "" || n == tunDefaultName {
 			return
 		}
 		for _, existing := range names {

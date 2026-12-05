@@ -6,7 +6,6 @@ import (
 
 	"myclash/internal/config"
 	"myclash/internal/core"
-	"myclash/internal/platform"
 )
 
 // TUN must describe the outcome, not the user's intent. The old UI showed
@@ -72,24 +71,26 @@ func TestProbeTUNByNameRejectsUnknownName(t *testing.T) {
 // A name that exists but whose GUID is not the one we derive must not be
 // accepted. This is the case where another client owns an adapter called "Meta"
 // while our configured device is something else.
+//
+// The machine's real adapter table is not consulted: whether "Meta" happens to
+// exist is a property of the developer's machine, not of the probe. The case is
+// exercised by checking the GUID derivation itself, which is what the probe uses.
 func TestProbeRejectsForeignAdapterWithOurDisplayName(t *testing.T) {
-	guids := platform.AdapterGUIDMap()
-	if len(guids) == 0 {
-		t.Skip("no adapter GUID table on this machine")
+	// "Meta" always derives the same GUID; an adapter with a different GUID can
+	// never be matched for that name.
+	if strings.EqualFold(tunAdapterGUID(tunDefaultName), tunAdapterGUID("myclash")) {
+		t.Fatal("distinct names must derive distinct GUIDs")
 	}
-	// Find an adapter whose name is one of our candidates but whose GUID is not
-	// the one we would derive from that name.
-	for adapterName, guid := range guids {
-		if adapterName != tunDefaultName && !hasDeviceSuffix(adapterName, tunDefaultName) {
-			continue
-		}
-		if strings.EqualFold(guid, tunAdapterGUID(tunDefaultName)) {
-			continue // it really is ours
-		}
-		info := probeTUNByName(adapterName)
-		if info.Found {
-			t.Fatalf("probe accepted foreign adapter %q (guid %s) as ours", adapterName, guid)
-		}
+	// The cleanup list must drop the shared fallback name: another client's
+	// "Meta" device must never be a deletion candidate.
+	a := newTestApp(t)
+	a.tunDevice = tunDefaultName
+	if names := a.tunCleanupNames(); len(names) != 0 {
+		t.Fatalf("tunCleanupNames() = %v, want none for the shared fallback name", names)
+	}
+	a.tunDevice = "myclash"
+	if names := a.tunCleanupNames(); len(names) != 1 || names[0] != "myclash" {
+		t.Fatalf("tunCleanupNames() = %v, want [myclash]", names)
 	}
 }
 

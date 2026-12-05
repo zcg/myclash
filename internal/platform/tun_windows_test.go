@@ -2,10 +2,9 @@ package platform
 
 import "testing"
 
-// Wintun devices are shared by every Clash/VPN client on the machine. Removing
-// all of them (which an earlier version did) deletes the user's other tools and
-// even myclash's own adapter right after it was created, so ownership is tested
-// here explicitly.
+// Wintun devices are shared by every Clash/VPN client on the machine, and the
+// GUID is derived from the adapter name, not from the creating process. Deleting
+// the wrong one tears down a live tunnel, so ownership is tested explicitly.
 func TestWintunDeviceOwnership(t *testing.T) {
 	// The GUIDs sing-tun derives from an adapter name, verified against live
 	// adapters on this machine.
@@ -29,33 +28,30 @@ func TestWintunDeviceOwnership(t *testing.T) {
 		name   string
 		id     string
 		friend string
-		device string
+		names  []string
 		want   bool
 	}{
-		// Identity is the GUID: the friendly name is whatever Windows chose.
-		{"ours by guid, renamed", `SWD\WINTUN\` + guidMyclash, "本地连接 2", "myclash", true},
-		{"ours by guid, tunnel type name", `SWD\WINTUN\` + guidMyclash, "Meta Tunnel", "myclash", true},
-		// mihomo's own default name is ours only when we asked for it.
-		{"meta is not ours by default", `SWD\WINTUN\` + guidMeta, "Meta Tunnel", "myclash", false},
-		{"meta is ours when configured", `SWD\WINTUN\` + guidMeta, "Meta Tunnel", "Meta", true},
-		// Another client's adapter must never be removed, whatever it is called.
-		{"other client by guid", `SWD\WINTUN\` + guidBettbox, "Meta Tunnel", "myclash", false},
-		{"other client by guid, same display name", `SWD\WINTUN\` + guidBettbox, "myclash", "myclash", false},
-		// A GUID-bearing device is judged by GUID alone: its name cannot promote it.
-		{"foreign guid with our display name", `SWD\WINTUN\` + guidBettbox, "myclash", "myclash", false},
-		// Legacy instance IDs carry no GUID, so an exact name is the only evidence.
-		{"legacy id, matching name", `ROOT\WINTUN\0000`, "myclash", "myclash", true},
-		{"legacy id, other name", `ROOT\WINTUN\0000`, "vEthernet (Default Switch)", "myclash", false},
-		// Deletion is not undoable, so the fallback is exact: another client's
-		// "Meta Tunnel" must not be taken for our "Meta".
-		{"legacy id, prefixed name is not ours", `ROOT\WINTUN\0000`, "Meta Tunnel", "Meta", false},
-		{"legacy id, numbered variant is not ours", `ROOT\WINTUN\0000`, "myclash #2", "myclash", false},
-		{"empty device defaults to myclash", `SWD\WINTUN\` + guidMyclash, "Meta Tunnel", "", true},
+		// The device is matched by the GUID of a name this app asked for; the
+		// friendly name is whatever Windows chose.
+		{"ours by guid, renamed", `SWD\WINTUN\` + guidMyclash, "本地连接 2", []string{"myclash"}, true},
+		{"ours by guid, tunnel type name", `SWD\WINTUN\` + guidMyclash, "Meta Tunnel", []string{"myclash"}, true},
+		// "Meta" is never passed as a deletable name, so a Meta device is foreign
+		// even when its friendly name matches what we display.
+		{"meta device is foreign", `SWD\WINTUN\` + guidMeta, "Meta Tunnel", []string{"myclash"}, false},
+		// Another client's adapter must never be matched, whatever it is called.
+		{"other client by guid", `SWD\WINTUN\` + guidBettbox, "Meta Tunnel", []string{"myclash"}, false},
+		{"other client by guid, same display name", `SWD\WINTUN\` + guidBettbox, "myclash", []string{"myclash"}, false},
+		// A legacy instance ID carries no GUID, so there is no identity at all.
+		// It is never ours: guessing by name is how a foreign device got deleted.
+		{"legacy id, matching name", `ROOT\WINTUN\0000`, "myclash", []string{"myclash"}, false},
+		{"legacy id, other name", `ROOT\WINTUN\0000`, "vEthernet (Default Switch)", []string{"myclash"}, false},
+		{"empty name list", `SWD\WINTUN\` + guidMyclash, "Meta Tunnel", nil, false},
+		{"multiple names, match on second", `SWD\WINTUN\` + guidMyclash, "x", []string{"other", "myclash"}, true},
 	}
 	for _, c := range cases {
 		d := wintunDevice{ID: c.id, Name: c.friend, Status: "OK"}
-		if got := d.isOurs(c.device); got != c.want {
-			t.Errorf("isOurs(%q / %q, device=%q) = %v, want %v", c.id, c.friend, c.device, got, c.want)
+		if got := d.isOurs(c.names); got != c.want {
+			t.Errorf("isOurs(%q / %q, names=%v) = %v, want %v", c.id, c.friend, c.names, got, c.want)
 		}
 	}
 }
@@ -75,6 +71,8 @@ func TestIsWintunInstance(t *testing.T) {
 		{`PCI\VEN_10EC&DEV_8125\01000000684CE00000`, false},
 		{`BTH\MS_BTHPAN\8&7c92889&0&2`, false},
 		{`SWD\MSRRAS\MS_PPTPMINIPORT`, false},
+		// A vendor device that merely mentions WINTUN in the middle is not one.
+		{`PCI\VEN_1234&WINTUN_HELPER\0000`, false},
 	}
 	for _, c := range cases {
 		if got := isWintunInstance(c.id); got != c.want {
@@ -93,6 +91,9 @@ func TestGUIDFromInstanceID(t *testing.T) {
 		{`ROOT\WINTUN\0000`, ""},
 		{`ROOT\WINTUN\{unterminated`, ""},
 		{``, ""},
+		// Braces alone are not an identity: the content must be GUID-shaped.
+		{`SWD\WINTUN\{not-a-guid}`, ""},
+		{`SWD\WINTUN\{1234}`, ""},
 	}
 	for _, c := range cases {
 		if got := guidFromInstanceID(c.id); got != c.want {
