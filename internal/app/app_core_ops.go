@@ -270,7 +270,7 @@ func (a *App) startStreams(client *core.Client) {
 		old()
 	}
 
-	go func() {
+	a.goSafe("流量流", func() {
 		last := time.Now()
 		err := client.Traffic(ctx, func(up, down int64) {
 			now := time.Now()
@@ -283,9 +283,9 @@ func (a *App) startStreams(client *core.Client) {
 		if err != nil && ctx.Err() == nil {
 			a.markCoreStreamBroken("流量流", err)
 		}
-	}()
+	})
 
-	go func() {
+	a.goSafe("连接流", func() {
 		var lastHidden time.Time
 		err := client.Connections(ctx, func(v core.Connections) {
 			// The connections page only needs fast updates while it is on
@@ -306,9 +306,9 @@ func (a *App) startStreams(client *core.Client) {
 		if err != nil && ctx.Err() == nil {
 			a.markCoreStreamBroken("连接流", err)
 		}
-	}()
+	})
 
-	go func() {
+	a.goSafe("日志流", func() {
 		last := time.Time{}
 		err := client.Logs(ctx, level, func(e core.LogEntry) {
 			a.state.AppendLog(e)
@@ -321,13 +321,13 @@ func (a *App) startStreams(client *core.Client) {
 		if err != nil && ctx.Err() == nil {
 			a.markCoreStreamBroken("日志流", err)
 		}
-	}()
+	})
 
-	go func() {
+	a.goSafe("内存流", func() {
 		_ = client.Memory(ctx, func(inuse uint64) {
 			a.state.SetMemory(inuse)
 		})
-	}()
+	})
 	go func() {
 		// Rules are large on some subscriptions. Poll quickly only while the
 		// rules page is visible; elsewhere a slow tick still picks up changes
