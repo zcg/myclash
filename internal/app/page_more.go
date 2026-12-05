@@ -48,11 +48,10 @@ func (a *App) pageConnections(c *ui.Context, p acrylic.Palette) {
 
 	var rows []core.Connection
 	if a.connPaused {
-		rows = filterConnections(a.frozenConns, a.connSearch)
+		rows = a.cachedConnections(a.frozenConns)
 	} else {
-		rows = filterConnections(s.Connections, a.connSearch)
+		rows = a.cachedConnections(s.Connections)
 	}
-	sortConnections(a, rows, a.connSortIdx)
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Text(c, "排序").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		acrylic.SegmentedText(c, p, &a.connSortIdx, "时间", "上传", "下载", "速率")

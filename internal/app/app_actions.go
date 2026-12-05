@@ -541,11 +541,14 @@ func (a *App) toggleConnPaused() {
 	if a.connPaused {
 		a.connPaused = false
 		a.frozenConns = nil
+		a.invalidateConnCache()
 		return
 	}
 	// View() returns read-only immutable slices; SetConnections replaces the
 	// slice on the next poll rather than mutating it, so retaining it is safe
 	// and avoids a second full copy while paused.
 	a.frozenConns = a.state.View().Connections
+	a.connFrozenVersion++
 	a.connPaused = true
+	a.invalidateConnCache()
 }

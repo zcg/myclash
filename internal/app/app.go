@@ -186,6 +186,8 @@ type App struct {
 	logsPaused        bool
 	connPaused        bool
 	frozenConns       []core.Connection
+	connFrozenVersion int
+	connListView      connListView
 	frozenLogs        []core.LogEntry
 	override          *editor.State
 	overrideUID       string

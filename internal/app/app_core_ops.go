@@ -300,6 +300,7 @@ func (a *App) startStreams(client *core.Client) {
 			}
 			a.trackConnRates(v.Connections)
 			a.state.SetConnections(v)
+			a.bumpConnListVersion()
 			a.paintConnections()
 		})
 		if err != nil && ctx.Err() == nil {

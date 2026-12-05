@@ -33,7 +33,7 @@ func processMemory() (workingSet, private uint64, ok bool) {
 // formatMemory renders both numbers so the user can see the same value Task
 // Manager shows next to the core's own accounting.
 func formatMemory(heap uint64) string {
-	ws, priv, ok := processMemory()
+	ws, priv, ok := cachedProcessMemory()
 	if !ok {
 		if heap == 0 {
 			return ""
