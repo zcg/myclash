@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -506,9 +507,14 @@ func (a *App) fatal(err error) {
 }
 
 // finishShutdown persists what must survive an exit and puts the machine back
-// in the state it was before myclash took over. It is safe to call more than
-// once: normal quits call it from OnWillQuit, while forced exits call it
-// before terminating the process.
+// in the state it was before myclash took over.
+//
+// It is split in two on purpose. The files and the system proxy must be finished
+// before the process ends, but removing the Wintun adapter shells out to
+// PowerShell/pnputil and can take seconds. Waiting for that on the UI thread is
+// what made the window freeze for ~4s on every quit; leaving it out entirely is
+// what left ghost adapters behind. So the adapter removal gets its own worker
+// with a budget, and the rest is synchronous but local.
 func (a *App) finishShutdown() {
 	if a.rootCancel != nil {
 		a.rootCancel()
@@ -528,7 +534,27 @@ func (a *App) finishShutdown() {
 	}
 	a.systemProxy = false
 	// The core is gone by now; the adapter it created must not outlive it.
-	a.cleanupTunAdapter("退出")
+	a.cleanupTunAdapterBounded(adapterCleanupBudget)
+}
+
+// adapterCleanupBudget bounds the adapter removal on the quit path. A clean
+// removal is fast; the budget only exists so a wedged PowerShell cannot keep the
+// process alive. The watchdog in beginSupervisedQuit is the final backstop.
+const adapterCleanupBudget = 6 * time.Second
+
+// cleanupTunAdapterBounded runs cleanupTunAdapter with a deadline and records
+// why it did not finish, so a left-over adapter is diagnosable from the log.
+func (a *App) cleanupTunAdapterBounded(budget time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.cleanupTunAdapter("退出")
+	}()
+	select {
+	case <-done:
+	case <-time.After(budget):
+		a.writeLogFile(coreEntry("warning", fmt.Sprintf("清理 TUN 网卡超时（%s），残留设备将在下次启动时清理", budget)))
+	}
 }
 
 // beginShutdown is the first half of quitting: it takes the core down on a
