@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-myclash
@@ -32,8 +32,22 @@ jobs:
           go-version: "1.27.x"
           cache: true
 
-      - name: Test
-        run: go test ./...
+      - name: Vet
+        run: go vet ./...
+
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+
+      - name: Test (Linux, pure packages)
+        run: go test -count=1 -timeout 300s ./internal/config ./internal/i18n ./internal/ui/... ./internal/winres
+
+      - name: Tidy check
+        run: go mod tidy -diff
+
+      - name: Vulnerability scan
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
 
       - name: Resolve version
         id: version
@@ -99,6 +113,8 @@ jobs:
             artifact: linux
             platforms: linux/amd64,linux/arm64
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     env:
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
     steps:
@@ -177,12 +193,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-test:
+    needs: prepare
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: true
+      - name: Generate Windows resources
+        shell: bash
+        run: go run ./internal/winres -arch amd64,arm64
+      - name: Test (Windows, race)
+        shell: bash
+        run: go test -count=1 -race -timeout 900s ./...
+      - name: Build both architectures
+        shell: bash
+        run: |
+          GOOS=windows GOARCH=amd64 go build -o /dev/null .
+          GOOS=windows GOARCH=arm64 go build -o /dev/null .
+
   release:
     needs:
       - prepare
       - build
+      - windows-test
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
