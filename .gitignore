@@ -2,6 +2,7 @@
 /build/
 /.mygo/
 mygo_windows_*.syso
+myclash_windows_*.syso
 
 # local tool state
 /.claude/

@@ -128,10 +128,32 @@ jobs:
         shell: pwsh
         run: choco install nsis -y --no-progress
 
+      - name: Generate Windows resources
+        if: runner.os == 'Windows'
+        shell: bash
+        run: go run ./internal/winres -arch amd64,arm64
+
       - name: Build packages
         shell: bash
         run: |
           mygo build -platform "${{ matrix.platforms }}" -skip-notarize -o dist
+
+      # A .syso is architecture-specific. Losing the arm64 copy silently ships
+      # an installer without requireAdministrator, and TUN can never work there.
+      - name: Verify the administrator manifest (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          status=0
+          for exe in dist/windows-*/myclash.exe dist/windows-*/myclash-windows-*.exe; do
+            [ -f "$exe" ] || continue
+            n=$(grep -a -c requireAdministrator "$exe" || true)
+            if [ "$n" -lt 1 ]; then
+              echo "::error::$exe has no requireAdministrator manifest (TUN would never work)"
+              status=1
+            fi
+          done
+          exit $status
 
       - name: Make release asset names unique
         shell: bash
