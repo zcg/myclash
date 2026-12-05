@@ -227,16 +227,45 @@ func (s *Store) Delete(uid string) error {
 
 func (s *Store) pathFor(uid string) string { return filepath.Join(s.profile, uid+".yaml") }
 
+// saveLocked writes the profile index atomically.
+//
+// It used to write a fixed "profiles.yaml.tmp" and rename it. Two saves racing
+// (a duplicate that copies side files while the index is being written) shared
+// that file, so one rename removed the other's temp and the second rename failed
+// with "Access is denied" on Windows (the destination no longer existed). A
+// unique temp name removes the collision; the rename retry covers the remaining
+// Windows case where a reader briefly holds the destination open.
 func (s *Store) saveLocked() error {
 	data, err := yaml.Marshal(s.data)
 	if err != nil {
 		return err
 	}
-	tmp := s.index + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(s.index), "profiles-*.yaml.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.index)
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		lastErr = os.Rename(tmp, s.index)
+		if lastErr == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+	}
+	return lastErr
 }
 
 func newUID() (string, error) {

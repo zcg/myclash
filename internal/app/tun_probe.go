@@ -117,33 +117,27 @@ func tunCandidateNames(device string) []string {
 // pick the same display name, so a name match alone can report someone else's
 // adapter as ours.
 //
-// The name is used only when the GUID table cannot be read at all (PowerShell
-// unavailable, a locked-down machine). In that case the enumeration is
-// authoritative and a name match is the best available evidence.
+// The enumeration now comes from GetAdaptersAddresses (milliseconds, no child
+// process), so the "table unreadable" case is a real API failure rather than a
+// blocked PowerShell. It still reports "not confirmed" instead of guessing: a
+// name is not an identity.
 func probeTUNAdapter(device string) tunAdapterInfo {
 	info := tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
 	if device == "" {
 		device = "myclash"
 	}
-	candidates := tunCandidateNames(device)
-
 	guids := platform.AdapterGUIDMap()
 	if len(guids) > 0 {
-		for _, name := range candidates {
-			want := tunAdapterGUID(name)
-			for adapterName, guid := range guids {
-				if !strings.EqualFold(guid, want) {
-					continue
-				}
-				if iface, err := net.InterfaceByName(adapterName); err == nil {
-					addrs, _ := iface.Addrs()
-					return fillTUNInfo(info, *iface, addrs)
-				}
+		// Candidate names are for the UI only; the observed adapter is the one
+		// whose GUID belongs to the configured device. "Meta" is not included:
+		// every sing-tun client derives the same GUID for that name, so claiming
+		// it would report a stranger's tunnel as ours.
+		if name, ok := adapterForDevice(guids, tunDeviceName(device)); ok {
+			if iface, err := net.InterfaceByName(name); err == nil {
+				addrs, _ := iface.Addrs()
+				return fillTUNInfo(info, *iface, addrs)
 			}
 		}
-		// The GUID table is authoritative: no candidate name produced the GUID we
-		// own, so the adapter does not exist. Falling through to a name match here
-		// is what let another client's adapter be reported as ours.
 		return info
 	}
 
@@ -157,8 +151,8 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 
 // probeTUNByName looks for the adapter the core says it created.
 //
-// Same rule as probeTUNAdapter: the GUID decides. The name alone is accepted
-// only when no GUID table can be read, because a name is not an identity.
+// Same rule as probeTUNAdapter: only the GUID of a name this app asked for can
+// match. The name alone is never accepted, because it is not an identity.
 func probeTUNByName(name string) tunAdapterInfo {
 	info := tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
 	if name == "" {
@@ -466,4 +460,25 @@ func (a *App) tunAdapterSnapshot() tunAdapterInfo {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.tunAdapter
+}
+
+// tunDeviceName normalises the configured device name.
+func tunDeviceName(device string) string {
+	if strings.TrimSpace(device) == "" {
+		return "myclash"
+	}
+	return device
+}
+
+// adapterForDevice returns the live adapter whose GUID is the one sing-tun
+// derives from device. A guid map snapshot is passed in so one enumeration can
+// answer several lookups.
+func adapterForDevice(guids map[string]string, device string) (string, bool) {
+	want := tunAdapterGUID(device)
+	for adapterName, guid := range guids {
+		if strings.EqualFold(guid, want) {
+			return adapterName, true
+		}
+	}
+	return "", false
 }

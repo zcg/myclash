@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -25,18 +24,27 @@ import (
 //     (mihomo's fallback name) is never one of them: it exists on any machine
 //     running a sing-tun based client, so treating it as ours deletes a
 //     stranger's adapter.
-//  2. A device that currently has a live network adapter is never removed.
+//  2. A device that currently has a live network adapter (a non-zero LUID on
+//     the IP Helper API) is never removed.
 //  3. A device is only removed when the pnputil result is checked, and the
 //     enumeration itself is trusted only when it produced output.
 const wintunDevicesScript = `$ErrorActionPreference='SilentlyContinue'
 Get-PnpDevice -Class Net | Where-Object { $_.InstanceId -like '*WINTUN*' } |
-  ForEach-Object { $_.InstanceId + "|" + $_.FriendlyName + "|" + $_.Status }
+  ForEach-Object { $_.InstanceId + "|" + $_.FriendlyName + "|" + $_.Status + "|" + $_.PNPDeviceID }
 `
+
+// wintunInstanceRoots are the PnP roots that identify a Wintun adapter.
+var wintunInstanceRoots = []string{`SWD\WINTUN\`, `ROOT\WINTUN\`}
 
 type wintunDevice struct {
 	ID     string
 	Name   string
 	Status string
+	// LUID is the interface LUID the device is bound to, or 0 when no live
+	// adapter exists. It is the only reliable "is this device in use" signal:
+	// the PnP status is "OK" for an idle device and can be "Unknown" for one
+	// that is still bound.
+	LUID uint64
 }
 
 // guidFromInstanceID extracts the adapter GUID from a Wintun instance ID.
@@ -94,13 +102,25 @@ func isWintunInstance(id string) bool {
 	return strings.HasPrefix(u, `SWD\WINTUN\{`) || strings.HasPrefix(u, `ROOT\WINTUN\`)
 }
 
-// listWintunDevices enumerates Wintun PnP devices. The error matters: callers
-// must not treat "PowerShell failed" as "nothing is installed" when the next
-// step is a deletion.
+// listWintunDevices enumerates Wintun PnP devices and, for each, the LUID of
+// the live adapter bound to it.
+//
+// The error matters: callers must not treat "PowerShell failed" as "nothing is
+// installed" when the next step is a deletion. This is the only remaining
+// PowerShell call on the TUN path, and it runs once per cleanup rather than per
+// probe.
 func listWintunDevices() ([]wintunDevice, error) {
 	out, err := runPowerShell(wintunDevicesScript)
 	if err != nil {
 		return nil, err
+	}
+	adapters, err := adapterGUIDList()
+	if err != nil {
+		return nil, err
+	}
+	byLUID := make(map[uint64]string, len(adapters))
+	for _, a := range adapters {
+		byLUID[a.LUID] = a.Name
 	}
 	var devices []wintunDevice
 	for _, line := range strings.Split(out, "\n") {
@@ -112,7 +132,19 @@ func listWintunDevices() ([]wintunDevice, error) {
 		if len(parts) < 3 {
 			continue
 		}
-		devices = append(devices, wintunDevice{ID: parts[0], Name: parts[1], Status: parts[2]})
+		d := wintunDevice{ID: parts[0], Name: parts[1], Status: parts[2]}
+		if len(parts) >= 4 && parts[3] != "" {
+			// The PnP device is bound to an interface; the friendly name is the
+			// same one GetAdaptersAddresses reports, so the LUID can be found by
+			// name. A device whose name is not in the live list is not bound.
+			for _, a := range adapters {
+				if equalFoldASCII(a.Name, d.Name) {
+					d.LUID = a.LUID
+					break
+				}
+			}
+		}
+		devices = append(devices, d)
 	}
 	return devices, nil
 }
@@ -152,28 +184,13 @@ func (d wintunDevice) isOurs(names []string) bool {
 	return false
 }
 
-// activeAdapter reports whether a network adapter (a live interface, not just a
-// PnP entry) currently exists for the device.
+// activeAdapter reports whether a live network adapter exists for the device.
 //
-// An adapter that is present is in use by someone: our own running core, or
-// another client that opened the same device. The status field cannot answer
-// this: a device can be "Unknown" while still bound, and "OK" while idle.
-func activeAdapter(guid string) bool {
-	if guid == "" {
-		return false
-	}
-	guids, err := adapterGUIDs()
-	if err != nil {
-		// Cannot tell: treat it as in use. Wrongly keeping a device is
-		// recoverable; wrongly deleting a live tunnel is not.
-		return true
-	}
-	for _, g := range guids {
-		if strings.EqualFold(g, guid) {
-			return true
-		}
-	}
-	return false
+// It uses the adapter LUID from GetAdaptersAddresses, not the PnP status: a
+// device can be "Unknown" while still bound, and "OK" while idle. A non-zero LUID
+// means the device is bound to an interface, which means someone is using it.
+func activeAdapter(dev wintunDevice) bool {
+	return dev.LUID != 0
 }
 
 // removeStale removes the devices of ours that are not currently active.
@@ -187,7 +204,7 @@ func removeStale(names []string, skipActive bool) ([]string, error) {
 		if !d.isOurs(names) {
 			continue
 		}
-		if skipActive && activeAdapter(guidFromInstanceID(d.ID)) {
+		if skipActive && activeAdapter(d) {
 			keptActive = append(keptActive, d.Name)
 			continue
 		}
@@ -292,77 +309,6 @@ func adapterGUIDs() ([]string, error) {
 		out = append(out, a.GUID)
 	}
 	return out, nil
-}
-
-type adapterGUID struct {
-	Name string
-	GUID string
-}
-
-// adapterGUIDList is the shared enumeration behind AdapterGUIDMap and
-// activeAdapter. It caches for a moment because the probe loop asks repeatedly
-// while an adapter is being created.
-var (
-	adapterGUIDMu     sync.Mutex
-	adapterGUIDAt     time.Time
-	adapterGUIDCached []adapterGUID
-	adapterGUIDErr    error
-)
-
-const adapterGUIDTTL = 1500 * time.Millisecond
-
-// resetAdapterGUIDCache forces the next read to hit the system. Tests use it;
-// production reads are naturally refreshed by the TTL.
-func resetAdapterGUIDCache() {
-	adapterGUIDMu.Lock()
-	adapterGUIDCached = nil
-	adapterGUIDAt = time.Time{}
-	adapterGUIDErr = nil
-	adapterGUIDMu.Unlock()
-}
-
-func adapterGUIDList() ([]adapterGUID, error) {
-	adapterGUIDMu.Lock()
-	if adapterGUIDCached != nil && time.Since(adapterGUIDAt) < adapterGUIDTTL {
-		list, err := adapterGUIDCached, adapterGUIDErr
-		adapterGUIDMu.Unlock()
-		return list, err
-	}
-	adapterGUIDMu.Unlock()
-
-	out, err := runHidden("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-		"-Command", `Get-NetAdapter | ForEach-Object { $_.Name + "|" + $_.InterfaceGuid }`)
-	var list []adapterGUID
-	if err != nil {
-		if !isQuiet() {
-			// A failed enumeration is not "no adapters": the caller must be able
-			// to refuse to delete rather than guess.
-			adapterGUIDMu.Lock()
-			adapterGUIDCached, adapterGUIDAt, adapterGUIDErr = nil, time.Now(), err
-			adapterGUIDMu.Unlock()
-			return nil, err
-		}
-	} else {
-		for _, line := range strings.Split(out, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			parts := strings.SplitN(line, "|", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			name := strings.TrimSpace(parts[0])
-			guid := strings.TrimSpace(parts[1])
-			if name != "" && guid != "" {
-				list = append(list, adapterGUID{Name: name, GUID: guid})
-			}
-		}
-	}
-	adapterGUIDMu.Lock()
-	adapterGUIDCached, adapterGUIDAt, adapterGUIDErr = list, time.Now(), nil
-	adapterGUIDMu.Unlock()
-	return list, nil
 }
 
 // runPowerShell runs a non-interactive PowerShell script through run().
