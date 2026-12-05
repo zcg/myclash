@@ -65,6 +65,26 @@ func AdapterGUIDMap() map[string]string {
 	return m
 }
 
+// AdapterGUIDExists reports whether a network adapter with this GUID currently
+// exists. It reads the live list, bypassing the cache, so a stale device cannot
+// be mistaken for a running adapter.
+func AdapterGUIDExists(guid string) bool {
+	if guid == "" {
+		return false
+	}
+	out, err := runHidden("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+		"-Command", `Get-NetAdapter | ForEach-Object { $_.InterfaceGuid }`)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.EqualFold(strings.TrimSpace(line), guid) {
+			return true
+		}
+	}
+	return false
+}
+
 func runHidden(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}

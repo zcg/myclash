@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"myclash/internal/config"
+	"myclash/internal/core"
+	"myclash/internal/platform"
 )
 
 // TUN must describe the outcome, not the user's intent. The old UI showed
@@ -32,21 +34,62 @@ func TestTunAdapterSummary(t *testing.T) {
 }
 
 // probeTUNAdapter must not report an adapter by accident. It is given a name
-// that cannot exist, and the machine has no adapter with it; the only way it
-// could still report a hit is by matching something unrelated (an address, a
-// prefix), which is exactly the false positive this guards against.
+// that cannot exist, so the GUID derived from it matches nothing; the only way
+// it could still report a hit is by falling back to a name match, which is
+// exactly the false positive this guards against.
 //
-// Note: the candidate list also contains mihomo's own default name ("Meta"), so
-// this cannot assert "not found" while a real TUN adapter is up on the machine.
-// It asserts the reported name is plausible instead.
+// The GUID is the identity: another client may well have an adapter called
+// "Meta", and reporting it as ours would make the UI claim TUN works while the
+// traffic goes through someone else's tunnel.
 func TestProbeTunAdapterNoFalsePositive(t *testing.T) {
 	const bogus = "myclash-does-not-exist"
 	info := probeTUNAdapter(bogus)
 	if !info.Checked {
 		t.Fatal("probe did not run")
 	}
-	if info.Found && info.Name != tunDefaultName && !hasDeviceSuffix(info.Name, tunDefaultName) {
-		t.Fatalf("probe matched an unrelated adapter %q", info.Name)
+	if info.Found {
+		t.Fatalf("probe matched adapter %q for a device name that cannot exist", info.Name)
+	}
+}
+
+// probeTUNByName is used when the core reports a device name that is neither the
+// configured one nor mihomo's default. It must never invent an adapter: an
+// unknown name has to come back as "not found".
+func TestProbeTUNByNameRejectsUnknownName(t *testing.T) {
+	info := probeTUNByName("myclash-no-such-adapter")
+	if !info.Checked {
+		t.Fatal("probe did not run")
+	}
+	if info.Found {
+		t.Fatalf("probe invented adapter %q", info.Name)
+	}
+	// An empty name means the core could not be asked; that is not a match.
+	if got := probeTUNByName(""); got.Found {
+		t.Fatalf("empty name matched adapter %q", got.Name)
+	}
+}
+
+// A name that exists but whose GUID is not the one we derive must not be
+// accepted. This is the case where another client owns an adapter called "Meta"
+// while our configured device is something else.
+func TestProbeRejectsForeignAdapterWithOurDisplayName(t *testing.T) {
+	guids := platform.AdapterGUIDMap()
+	if len(guids) == 0 {
+		t.Skip("no adapter GUID table on this machine")
+	}
+	// Find an adapter whose name is one of our candidates but whose GUID is not
+	// the one we would derive from that name.
+	for adapterName, guid := range guids {
+		if adapterName != tunDefaultName && !hasDeviceSuffix(adapterName, tunDefaultName) {
+			continue
+		}
+		if strings.EqualFold(guid, tunAdapterGUID(tunDefaultName)) {
+			continue // it really is ours
+		}
+		info := probeTUNByName(adapterName)
+		if info.Found {
+			t.Fatalf("probe accepted foreign adapter %q (guid %s) as ours", adapterName, guid)
+		}
 	}
 }
 
@@ -118,5 +161,34 @@ func TestTunRuntimeRespectsDNSHijackOff(t *testing.T) {
 	}
 	if !strings.Contains(text, "dns-mode: native") {
 		t.Fatalf("dns-mode not pinned to native:\n%s", text)
+	}
+}
+
+// A failed TUN must quote what mihomo actually said. "没有找到 TUN 网卡" alone
+// sent users hunting for permission problems when the real cause was in the log.
+func TestExplainTUNFailureQuotesCoreError(t *testing.T) {
+	a := newTestApp(t)
+	a.state.AppendLog(core.LogEntry{Type: "info", Payload: "[TCP] 127.0.0.1:1 --> example.com:443"})
+	a.state.AppendLog(core.LogEntry{Type: "error",
+		Payload: "Start TUN listening error: create adapter: Cannot create a file when that file already exists."})
+
+	got := a.explainTUNFailure()
+	if !strings.Contains(got, "Start TUN listening error") {
+		t.Fatalf("explainTUNFailure did not quote the core error: %q", got)
+	}
+	if !strings.Contains(got, "already exists") {
+		t.Fatalf("explainTUNFailure lost the cause: %q", got)
+	}
+}
+
+// Unrelated log noise must not be presented as the reason TUN failed.
+func TestExplainTUNFailureIgnoresUnrelatedLogs(t *testing.T) {
+	a := newTestApp(t)
+	a.state.AppendLog(core.LogEntry{Type: "error", Payload: "dial tcp 1.1.1.1:443: connectex: unreachable"})
+	a.state.AppendLog(core.LogEntry{Type: "warning", Payload: "[TCP] dial 直连 error: timeout"})
+
+	got := a.explainTUNFailure()
+	if strings.Contains(got, "connectex") || strings.Contains(got, "timeout") {
+		t.Fatalf("explainTUNFailure quoted unrelated noise: %q", got)
 	}
 }

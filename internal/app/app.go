@@ -219,15 +219,20 @@ type App struct {
 	tunAdapter        tunAdapterInfo
 	tunAdapterPresent bool
 	tunAdapterGen     int
-	lastFailover      time.Time
-	delays            map[string]int
-	delayErrs         map[string]string
-	speeds            map[string]float64
-	speedErrs         map[string]string
-	proxyProviders    []core.Provider
-	ruleProviders     []core.Provider
-	proxyProvState    ui.ListState
-	ruleProvState     ui.ListState
+	// tunLiveDevice is the adapter name this run actually created, which can
+	// differ from tunDevice when an override script replaces the tun block.
+	// Cleanup must target this name, or the real adapter is left behind and the
+	// next start fails on the leftover device.
+	tunLiveDevice  string
+	lastFailover   time.Time
+	delays         map[string]int
+	delayErrs      map[string]string
+	speeds         map[string]float64
+	speedErrs      map[string]string
+	proxyProviders []core.Provider
+	ruleProviders  []core.Provider
+	proxyProvState ui.ListState
+	ruleProvState  ui.ListState
 }
 
 func (a *App) view(c *ui.Context) {

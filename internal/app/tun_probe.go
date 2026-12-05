@@ -1,11 +1,14 @@
 package app
 
 import (
+	"context"
 	"crypto/md5"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
+	"myclash/internal/core"
 	"myclash/internal/platform"
 )
 
@@ -71,6 +74,13 @@ func tunAdapterGUID(device string) string {
 		b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
 }
 
+func init() {
+	// The platform layer must recognise our own Wintun devices by the same
+	// GUID derivation, or cleanup would either match nothing or delete another
+	// client's adapter.
+	platform.SetTunDeviceGUID(tunAdapterGUID)
+}
+
 // tunCandidateNames lists every name the adapter may have, in priority order.
 // The configured name comes first; mihomo's own default follows, because it
 // ignores the configured name whenever it decides to calculate one itself.
@@ -94,11 +104,16 @@ func tunCandidateNames(device string) []string {
 
 // probeTUNAdapter finds the adapter mihomo created.
 //
-// Two identities are checked, in order:
+// The GUID is the identity and the only authority: sing-tun derives it from the
+// adapter name (md5("wintun"+name)) and hands it to WintunCreateAdapter, so a
+// given name always maps to one device and nothing else can produce it. Windows
+// renames adapters freely ("Meta Tunnel", "本地连接 2") and another client may
+// pick the same display name, so a name match alone can report someone else's
+// adapter as ours.
 //
-//  1. GUID — md5("wintun"+name), the identity Wintun itself uses when creating
-//     the device. Immune to renaming and to another client's adapter.
-//  2. name — the configured one, then mihomo's "Meta", then numbered variants.
+// The name is used only when the GUID table cannot be read at all (PowerShell
+// unavailable, a locked-down machine). In that case the enumeration is
+// authoritative and a name match is the best available evidence.
 func probeTUNAdapter(device string) tunAdapterInfo {
 	info := tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
 	if device == "" {
@@ -106,12 +121,12 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 	}
 	candidates := tunCandidateNames(device)
 
-	// Pass 1: by GUID.
-	if guids := platform.AdapterGUIDMap(); len(guids) > 0 {
+	guids := platform.AdapterGUIDMap()
+	if len(guids) > 0 {
 		for _, name := range candidates {
 			want := tunAdapterGUID(name)
 			for adapterName, guid := range guids {
-				if guid != want {
+				if !strings.EqualFold(guid, want) {
 					continue
 				}
 				if iface, err := net.InterfaceByName(adapterName); err == nil {
@@ -120,9 +135,13 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 				}
 			}
 		}
+		// The GUID table is authoritative: no candidate name produced the GUID we
+		// own, so the adapter does not exist. Falling through to a name match here
+		// is what let another client's adapter be reported as ours.
+		return info
 	}
 
-	// Pass 2: by exact name.
+	// Fallback, only when the GUID table is unavailable: match by name.
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return info
@@ -135,7 +154,8 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 			}
 		}
 	}
-	// Pass 3: numbered variants ("Meta 2", "myclash 2").
+	// Numbered variants ("Meta 2", "myclash 2"), how Windows disambiguates
+	// duplicate adapter names.
 	for _, name := range candidates {
 		for _, iface := range ifaces {
 			if hasDeviceSuffix(iface.Name, name) {
@@ -145,6 +165,36 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 		}
 	}
 	return info
+}
+
+// probeTUNByName looks for the adapter the core says it created.
+//
+// Same rule as probeTUNAdapter: the GUID decides. The name alone is accepted
+// only when no GUID table can be read, because a name is not an identity.
+func probeTUNByName(name string) tunAdapterInfo {
+	info := tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
+	if name == "" {
+		return info
+	}
+	if guids := platform.AdapterGUIDMap(); len(guids) > 0 {
+		want := tunAdapterGUID(name)
+		for adapterName, guid := range guids {
+			if !strings.EqualFold(guid, want) {
+				continue
+			}
+			if iface, err := net.InterfaceByName(adapterName); err == nil {
+				addrs, _ := iface.Addrs()
+				return fillTUNInfo(info, *iface, addrs)
+			}
+		}
+		return info
+	}
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return info
+	}
+	addrs, _ := iface.Addrs()
+	return fillTUNInfo(info, *iface, addrs)
 }
 
 func fillTUNInfo(info tunAdapterInfo, iface net.Interface, addrs []net.Addr) tunAdapterInfo {
@@ -214,21 +264,98 @@ func indexByte(s string, c byte) int {
 	return -1
 }
 
-// verifyTUNAdapter waits briefly for the adapter to appear after the core
-// starts. It only observes: it never changes the system proxy, because a TUN
-// user asked for TUN, not for a proxy behind their back.
-func (a *App) verifyTUNAdapter(gen int, device string) {
-	deadline := time.Now().Add(10 * time.Second)
-	var info tunAdapterInfo
-	for time.Now().Before(deadline) {
-		info = probeTUNAdapter(device)
-		if info.Found {
-			break
-		}
+// tunProbeWindow is how long the adapter is looked for before giving up.
+//
+// Creating a Wintun adapter and assigning its address is not instantaneous, and
+// a cold driver install can take several seconds. Probing once reported "no
+// adapter" while the core was still setting it up, which is exactly the
+// "有时候有有时候没有" flapping.
+const tunProbeWindow = 25 * time.Second
+
+// tunProbeInterval is the pause between probes. Reading the adapter GUID table
+// shells out to PowerShell and takes over a second, so this only adds a short
+// breather rather than setting the cadence.
+const tunProbeInterval = 500 * time.Millisecond
+
+// tunGuardInterval is how often a running tunnel is re-checked.
+const tunGuardInterval = 15 * time.Second
+
+// tunGuardMisses is how many consecutive misses are tolerated before the core
+// is restarted. A single miss can be a transient enumeration glitch (an adapter
+// being re-registered shows up for a moment as absent); acting on it would
+// restart a perfectly healthy tunnel.
+const tunGuardMisses = 2
+
+// tunGuardMaxRestarts bounds how many times one core generation may be restarted
+// to recover a lost adapter. Without a cap, a tunnel that cannot be rebuilt (the
+// driver is gone, another client holds the device) turns into a restart loop that
+// keeps tearing the user's connections down. After the cap the guard stops and
+// says so, leaving the user to fix the cause instead of flapping forever.
+const tunGuardMaxRestarts = 3
+
+// guardTUNAdapter keeps a running TUN session alive.
+//
+// mihomo does not recreate an adapter that disappears underneath it: the listener
+// holds a handle, so once the device is gone (a driver reset, another client
+// removing the shared device) the core keeps running while no traffic is
+// captured. The UI used to notice this and say "未生效", which is accurate but
+// useless. Restarting the core rebuilds the adapter, so the tunnel comes back on
+// its own instead of requiring the user to toggle TUN by hand.
+func (a *App) guardTUNAdapter(gen int, device string) {
+	ticker := time.NewTicker(tunGuardInterval)
+	defer ticker.Stop()
+	misses := 0
+	restarts := 0
+	for range ticker.C {
 		if !a.coreGenIs(gen) {
 			return
 		}
-		time.Sleep(400 * time.Millisecond)
+		if !a.tunActive() {
+			return
+		}
+		if probeTUNAdapter(device).Found {
+			misses = 0
+			continue
+		}
+		if name := a.coreTUNDevice(); name != "" && probeTUNByName(name).Found {
+			misses = 0
+			continue
+		}
+		misses++
+		if misses < tunGuardMisses {
+			continue
+		}
+		if restarts >= tunGuardMaxRestarts {
+			a.writeLogFile(core.LogEntry{Type: "error",
+				Payload: fmt.Sprintf("TUN 网卡连续 %d 次重建失败，已停止自动重启；请查看日志中的 TUN 报错", restarts)})
+			a.mu.Lock()
+			a.errMsg = "TUN 网卡无法重建：" + a.explainTUNFailure()
+			a.mu.Unlock()
+			a.invalidate()
+			return
+		}
+		restarts++
+		misses = 0
+		a.writeLogFile(core.LogEntry{Type: "warning",
+			Payload: fmt.Sprintf("TUN 网卡在运行中消失，正在重启内核以重建虚拟网卡（第 %d/%d 次）",
+				restarts, tunGuardMaxRestarts)})
+		a.mu.Lock()
+		a.tunAdapter = tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
+		a.tunAdapterPresent = false
+		a.mu.Unlock()
+		a.invalidate()
+		a.restartCore()
+		return
+	}
+}
+
+// verifyTUNAdapter waits for the adapter to appear after the core starts. It
+// only observes: it never changes the system proxy, because a TUN user asked for
+// TUN, not for a proxy behind their back.
+func (a *App) verifyTUNAdapter(gen int, device string) {
+	info := a.waitForTUNAdapter(gen, device)
+	if !a.coreGenIs(gen) {
+		return
 	}
 	a.mu.Lock()
 	if a.coreGen == gen {
@@ -238,15 +365,110 @@ func (a *App) verifyTUNAdapter(gen int, device string) {
 	a.mu.Unlock()
 	if info.Found {
 		a.tunAdapterPresent = true
+		a.rememberTUNAdapterName(info.Name)
 		a.invalidate()
 		return
 	}
 
 	a.mu.Lock()
-	a.errMsg = "没有找到 TUN 网卡：请确认进程以管理员身份运行，并检查日志中的 TUN 报错"
+	a.errMsg = "没有找到 TUN 网卡：" + a.explainTUNFailure()
 	a.mu.Unlock()
 	a.setStatus("TUN 可能未生效，请查看诊断")
 	a.invalidate()
+}
+
+// waitForTUNAdapter polls until the adapter shows up or the attempts run out.
+//
+// The name the core actually used is read from its live config on every round,
+// because an override script can replace the whole tun block and drop `device`:
+// mihomo then falls back to "Meta", which no amount of guessing the configured
+// name would find.
+//
+// Each round spawns PowerShell to read the adapter GUID table, which takes a
+// second or more, so the loop is bounded by wall-clock time rather than by a
+// count of rounds: counting rounds while sleeping a fixed 800ms in between meant
+// a 20-attempt wait really lasted over a minute and kept a new PowerShell process
+// starting every second.
+func (a *App) waitForTUNAdapter(gen int, device string) tunAdapterInfo {
+	var info tunAdapterInfo
+	deadline := time.Now().Add(tunProbeWindow)
+	for time.Now().Before(deadline) {
+		info = probeTUNAdapter(device)
+		if !info.Found {
+			if name := a.coreTUNDevice(); name != "" {
+				if byName := probeTUNByName(name); byName.Found {
+					info = byName
+				}
+			}
+		}
+		if info.Found {
+			return info
+		}
+		if !a.coreGenIs(gen) {
+			return info
+		}
+		time.Sleep(tunProbeInterval)
+	}
+	return info
+}
+
+// coreTUNDevice asks the running core which adapter name it is using. An empty
+// string means the core is unreachable or TUN is off there.
+func (a *App) coreTUNDevice() string {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return ""
+	}
+	ctx, done := context.WithTimeout(context.Background(), 2*time.Second)
+	defer done()
+	name, err := client.TUNDevice(ctx)
+	if err != nil {
+		return ""
+	}
+	return name
+}
+
+// explainTUNFailure turns "no adapter" into something the user can act on.
+//
+// The core's own error (for example "Start TUN listening error: ...") is the
+// only reliable evidence, so it is quoted when present. The alternatives below
+// cover the cases where mihomo failed before it could log anything.
+func (a *App) explainTUNFailure() string {
+	if reason := a.lastTUNLogError(); reason != "" {
+		return reason
+	}
+	if !platform.IsElevated() {
+		return "当前进程没有管理员权限，请关闭 myclash 后右键「以管理员身份运行」"
+	}
+	return "请检查日志中的 TUN 报错（常见原因：另一个 Clash 客户端占用同名网卡，或创建网卡被拒绝）"
+}
+
+// lastTUNLogError returns the newest TUN-related error mihomo logged, if any.
+//
+// mihomo reports adapter failures through logrus ("Start TUN listening error"),
+// which core.CaptureLogs writes into the app log; without this the UI could only
+// say "no adapter" and leave the user guessing.
+func (a *App) lastTUNLogError() string {
+	entries := a.state.RecentLogs(600)
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		if e.Type != "error" && e.Type != "warning" {
+			continue
+		}
+		payload := strings.ToLower(e.Payload)
+		if !strings.Contains(payload, "tun") && !strings.Contains(payload, "adapter") {
+			continue
+		}
+		if strings.Contains(payload, "start tun listening error") ||
+			strings.Contains(payload, "create adapter") ||
+			strings.Contains(payload, "open existing adapter") ||
+			strings.Contains(payload, "set ipv4 address") {
+			return e.Payload
+		}
+	}
+	return ""
 }
 
 func (a *App) tunAdapterSnapshot() tunAdapterInfo {

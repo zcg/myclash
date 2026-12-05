@@ -74,13 +74,21 @@ func (a *App) startCoreWorker(gen int) {
 	if tunWanted {
 		// Remove leftovers from a previous (possibly killed) run so mihomo does
 		// not fail with "set ipv4 address: The object already exists". Only our
-		// own device is matched; another Clash/VPN client's Wintun adapter is
-		// never touched.
+		// own device is matched — by the GUID sing-tun derives from its name —
+		// so another Clash/VPN client's Wintun adapter is never touched.
+		//
+		// The name to clear is read from the config the core is about to load,
+		// not from settings: an override script may replace the whole tun block
+		// and drop `device`, after which mihomo creates its own default name.
+		// Cleaning the configured name then removed nothing, the real adapter
+		// stayed, and the next start failed on the leftover device.
 		//
 		// This runs on the start worker, before the core starts, so the adapter
 		// being removed cannot be one that this process is using.
-		if err := platform.RemoveStaleTunAdapters(a.tunDevice); err != nil {
-			a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
+		for _, name := range tunDeviceNamesFromConfig(raw, a.tunDevice) {
+			if err := platform.RemoveStaleTunAdapters(name); err != nil {
+				a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
+			}
 		}
 	}
 	embedded, err := core.NewEmbedded(core.Home(a.dataDir), a.settings.Get().Core.ControllerPort)
@@ -121,6 +129,7 @@ func (a *App) startCoreWorker(gen int) {
 	a.applyPendingRestore()
 	if a.tunActive() {
 		go a.verifyTUNAdapter(gen, a.tunDevice)
+		go a.guardTUNAdapter(gen, a.tunDevice)
 	}
 }
 

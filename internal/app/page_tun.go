@@ -102,7 +102,7 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 			ui.Text(c, "当前进程没有管理员权限，TUN 无法创建虚拟网卡。请关闭 myclash，右键「以管理员身份运行」后重新开启 TUN。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 		}
 		if probe := a.tunAdapterSnapshot(); a.tunActive() && a.state.View().Started && probe.Checked && !probe.Found {
-			ui.Text(c, "内核在运行，但没有找到 TUN 网卡。请查看日志里的 TUN 报错（常见原因：另一个 Clash 客户端占用，或创建网卡被拒绝）。").FontSize(a.fs(11)).TextColor(p.Danger)
+			ui.Text(c, "内核在运行，但没有找到 TUN 网卡。"+a.explainTUNFailure()).FontSize(a.fs(11)).TextColor(p.Danger)
 		}
 		if a.scriptOverridesTun() {
 			ui.Text(c, "覆写脚本里设置了 tun 段，脚本优先：这里的开关和网卡名会被脚本覆盖。想去掉脚本的影响，请从脚本中删除对 tun 的赋值。").FontSize(a.fs(11)).TextColor(p.InkMuted)

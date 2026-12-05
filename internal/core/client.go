@@ -57,6 +57,25 @@ func (c *Client) Proxies(ctx context.Context) (map[string]Proxy, error) {
 	return out.Proxies, nil
 }
 
+// TUNDevice returns the adapter name the core is actually using.
+//
+// The app cannot derive this from its own settings: an override script may
+// replace the whole tun block and drop `device`, after which mihomo falls back
+// to its own default name. Asking the core is the only way to know which adapter
+// to look for.
+func (c *Client) TUNDevice(ctx context.Context) (string, error) {
+	var out struct {
+		TUN struct {
+			Enable bool   `json:"enable"`
+			Device string `json:"device"`
+		} `json:"tun"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/configs", nil, &out); err != nil {
+		return "", err
+	}
+	return out.TUN.Device, nil
+}
+
 func (c *Client) Select(ctx context.Context, group, name string) error {
 	body := map[string]string{"name": name}
 	return c.do(ctx, http.MethodPut, "/proxies/"+url.PathEscape(group), body, nil)

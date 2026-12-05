@@ -17,6 +17,8 @@ import (
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/hub/route"
+	"github.com/metacubex/mihomo/listener"
+	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/tunnel"
 )
 
@@ -112,6 +114,13 @@ func (e *Embedded) Stop(ctx context.Context) error {
 		return nil
 	}
 	executor.Shutdown()
+	// executor.Shutdown closes the TUN listener, which deletes the adapter, but
+	// leaves listener.LastTunConf set. ReCreateTun returns early when the config
+	// is unchanged ("tunConf.Equal(LastTunConf)"), so a stop→start with the same
+	// config skipped creating the adapter entirely: the core came back with no
+	// virtual NIC and TUN silently stopped working. Clearing it makes the next
+	// start build the adapter again.
+	listener.LastTunConf = LC.Tun{}
 	e.started = false
 	return nil
 }
