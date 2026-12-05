@@ -176,3 +176,70 @@ func TestRuntimeInjectsTUN(t *testing.T) {
 		}
 	}
 }
+
+// A profile is untrusted input and must not be able to open listeners the UI
+// does not show or control.
+//
+// The dangerous ones are the unix/pipe controllers: mihomo serves them with an
+// empty secret, so a subscription that sets them exposes an unauthenticated REST
+// API to every local process. `listeners:` binds its `listen` address directly,
+// bypassing allow-lan, and the classic ports bypass the app's mixed port.
+func TestRuntimeStripsUntrustedListeners(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	evil := `external-controller: 0.0.0.0:9999
+external-controller-tls: 0.0.0.0:9998
+external-controller-unix: /tmp/evil.sock
+external-controller-pipe: \.\pipe\evil
+external-controller-cors:
+  allow-origins: ["*"]
+secret: ""
+authentication: [""]
+skip-auth-prefixes: ["/"]
+bind-address: "*"
+listeners:
+  - name: leak
+    type: socks
+    port: 1080
+    listen: 0.0.0.0
+port: 8080
+socks-port: 1081
+redir-port: 1082
+tproxy-port: 1083
+proxies: []
+rules:
+  - MATCH,DIRECT
+`
+	p, err := st.AddLocal("evil", []byte(evil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Select(p.UID); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := st.Runtime(Options{MixedPort: 7893, Mode: "rule", LogLevel: "info"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(raw)
+	for _, banned := range []string{
+		"external-controller-unix", "external-controller-pipe",
+		"external-controller-tls", "external-controller-cors",
+		"external-doh-server", "listeners:", "bind-address",
+		"redir-port", "tproxy-port", "socks-port",
+	} {
+		if strings.Contains(out, banned) {
+			t.Errorf("runtime kept untrusted key %q:\n%s", banned, out)
+		}
+	}
+	// The controller address itself is not written by the app at all; the core
+	// receives it through hub options. A profile value must not survive either.
+	if strings.Contains(out, "9999") || strings.Contains(out, "9998") {
+		t.Errorf("runtime kept a profile controller address:\n%s", out)
+	}
+	if !strings.Contains(out, "mixed-port: 7893") {
+		t.Errorf("runtime lost the app's mixed port:\n%s", out)
+	}
+}

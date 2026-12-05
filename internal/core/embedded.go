@@ -77,6 +77,13 @@ func (e *Embedded) Start(ctx context.Context, cfg []byte) error {
 	if err := hub.Parse(cfg,
 		hub.WithExternalController(e.endpoint.Addr),
 		hub.WithSecret(e.endpoint.Secret),
+		// Belt and braces. inject() already deletes these keys from the
+		// generated config, but the core must not depend on that: mihomo serves
+		// the unix/pipe controller with an empty secret, so any path that skips
+		// inject() would expose an unauthenticated REST API to local processes.
+		hub.WithExternalControllerUnix(""),
+		hub.WithExternalControllerPipe(""),
+		hub.WithExternalControllerTLS(""),
 	); err != nil {
 		return fmt.Errorf("core: start: %w", err)
 	}

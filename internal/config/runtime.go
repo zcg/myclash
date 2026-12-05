@@ -133,6 +133,28 @@ func inject(doc map[string]any, opts Options) {
 	doc["log-level"] = opts.LogLevel
 	doc["allow-lan"] = opts.AllowLAN
 	doc["ipv6"] = opts.IPv6
+	// The controller endpoint and its secret belong to the app: they are passed
+	// through hub.WithExternalController/WithSecret, never through the profile.
+	//
+	// Everything else that opens a listener or an authentication path must be
+	// removed, because a subscription is untrusted input:
+	//   - external-controller-unix/-pipe are served by mihomo with an EMPTY
+	//     secret (route/server.go passes "" to router), so a profile could open a
+	//     fully unauthenticated REST API for any local process;
+	//   - listeners: entries bind the address in `listen` directly and bypass
+	//     allow-lan, so a profile could expose the proxy to the LAN;
+	//   - port/socks-port/redir-port/tproxy-port open listeners the UI never
+	//     shows or controls.
+	for _, key := range []string{
+		"external-controller", "external-controller-tls",
+		"external-controller-unix", "external-controller-pipe",
+		"external-controller-cors", "external-doh-server",
+		"secret", "authentication", "skip-auth-prefixes", "bind-address",
+		"listeners",
+		"port", "socks-port", "redir-port", "tproxy-port",
+	} {
+		delete(doc, key)
+	}
 	doc["unified-delay"] = opts.Advanced.UnifiedDelay
 	doc["tcp-concurrent"] = opts.Advanced.TCPConcurrent
 	doc["find-process-mode"] = opts.Advanced.FindProcessMode
