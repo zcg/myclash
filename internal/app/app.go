@@ -75,9 +75,12 @@ type App struct {
 	// It lives on the App because restartCore changes coreGen, and a
 	// guard-local counter reset with every restart, defeating the cap.
 	tunGuardRestarts int
-	restartPending   bool
-	elevating        bool
-	instance         *instanceServer
+	// hotkeyFailures lists shortcuts another program already owns, so the
+	// settings page can say which ones are not in effect.
+	hotkeyFailures []string
+	restartPending bool
+	elevating      bool
+	instance       *instanceServer
 	// pendingRestore is set when the app should re-apply the system proxy
 	// after the core becomes ready. Using a flag instead of guessing from
 	// timers removes the "请先启动内核" race on launch.

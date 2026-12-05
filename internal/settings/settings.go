@@ -206,12 +206,12 @@ func Default() Settings {
 			TLSPorts:  "443, 8443",
 			QUICPorts: "443, 8443",
 		},
+		// Only the window toggle is on by default. The old defaults captured
+		// Ctrl+Shift+T (browser "reopen closed tab") and Ctrl+Shift+Q on first
+		// launch, for every program on the machine, before the user had any
+		// chance to opt in.
 		Hotkeys: Hotkeys{
-			Show:        "CmdOrCtrl+Shift+M",
-			SystemProxy: "CmdOrCtrl+Shift+P",
-			TUN:         "CmdOrCtrl+Shift+T",
-			Mode:        "CmdOrCtrl+Shift+R",
-			Quit:        "CmdOrCtrl+Shift+Q",
+			Show: "CmdOrCtrl+Shift+M",
 		},
 		Logs: Logs{
 			Retention: "week",

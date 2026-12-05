@@ -43,3 +43,15 @@ func errorText(err error, mixedPort int) string {
 	}
 	return msg
 }
+
+// joinNames renders a list for a user-facing sentence.
+func joinNames(names []string) string {
+	out := ""
+	for i, n := range names {
+		if i > 0 {
+			out += "、"
+		}
+		out += n
+	}
+	return out
+}

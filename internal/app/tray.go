@@ -102,11 +102,17 @@ func (a *App) registerHotkeys() {
 	if a.win == nil {
 		return
 	}
+	var failed []string
 	register := func(acc string, fn func()) {
 		if acc == "" {
 			return
 		}
-		_ = mygo.GlobalShortcut.Register(acc, fn)
+		// A shortcut another program owns fails silently otherwise: the user
+		// presses the key, nothing happens, and the settings page still shows it
+		// as configured.
+		if err := mygo.GlobalShortcut.Register(acc, fn); err != nil {
+			failed = append(failed, acc)
+		}
 	}
 	register(a.hotkeyShow, func() {
 		a.win.Show()
@@ -141,6 +147,13 @@ func (a *App) registerHotkeys() {
 		}
 		a.invalidate()
 	})
+	a.mu.Lock()
+	a.hotkeyFailures = failed
+	a.mu.Unlock()
+	if len(failed) > 0 {
+		a.writeLogFile(coreEntry("warning", "以下全局快捷键注册失败（可能被其它程序占用）: "+joinNames(failed)))
+		a.setError(fmt.Errorf("全局快捷键未生效（可能被其它程序占用）：%s。可在设置 → 热键 里改绑或留空", joinNames(failed)))
+	}
 }
 
 func (a *App) quitApp() {

@@ -730,6 +730,12 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 
 	case "hotkeys":
 		ui.Text(c, i18n.T("热键", "Hotkeys")).FontSize(a.fs(15)).Bold()
+		a.mu.Lock()
+		hotkeyFailures := append([]string(nil), a.hotkeyFailures...)
+		a.mu.Unlock()
+		if len(hotkeyFailures) > 0 {
+			ui.Text(c, "未生效（被其它程序占用）："+joinNames(hotkeyFailures)+"。改绑或留空即可。").FontSize(a.fs(11)).TextColor(p.Danger)
+		}
 		ui.Text(c, "全局热键：窗口不在前台时也会触发。格式如 CmdOrCtrl+Shift+M，留空即禁用。").
 			FontSize(11).TextColor(p.InkSubtle)
 		type hotkeyEntry struct {
