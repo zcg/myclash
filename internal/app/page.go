@@ -554,6 +554,9 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 		if acrylic.Checkbox(c, p, &a.closeTray, "关闭窗口时保留在托盘").Changed() {
 			changed = true
 		}
+		if !a.closeTray {
+			ui.Text(c, "关闭窗口将直接退出 myclash（与托盘页同一设置）。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
+		}
 		if acrylic.Checkbox(c, p, &a.openAtLogin, "登录时启动 myclash（静默驻留托盘）").Changed() {
 			if err := mygo.App.SetOpenAtLogin(a.openAtLogin); err != nil {
 				a.setError(err)
@@ -706,11 +709,8 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 	case "tray":
 		ui.Text(c, i18n.T("托盘", "Tray")).FontSize(a.fs(15)).Bold()
 		ui.Text(c, "关闭窗口后是否继续驻留，以及托盘菜单里能直接做什么。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
-		if acrylic.Checkbox(c, p, &a.closeTray, "关闭窗口时保留在托盘").Changed() {
-			if err := a.settings.Update(func(s *settings.Settings) { s.App.CloseToTray = a.closeTray }); err != nil {
-				a.setError(err)
-			}
-		}
+		// Same setting as the general page's checkbox; this page does not repeat
+		// the control, so the two can never disagree.
 		if acrylic.Checkbox(c, p, &a.askOnClose, "关闭窗口时询问（隐藏还是退出）").Changed() {
 			if err := a.settings.Update(func(s *settings.Settings) { s.App.AskOnClose = a.askOnClose }); err != nil {
 				a.setError(err)

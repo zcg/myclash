@@ -384,14 +384,20 @@ func (a *App) ready() {
 		// Quitting here used to kill the core and leave the system proxy
 		// pointing at a dead port — the "点了叉就退了" complaint.
 		//
-		// With "ask on close" enabled the user gets a choice; otherwise the
-		// window simply hides and the tray menu has the explicit quit.
+		// The window's behaviour follows the two settings the user actually
+		// sees. Before this, "关闭窗口时保留在托盘" was saved and never read:
+		// the window always hid, and the checkbox could not be turned off.
 		if a.askOnClose {
 			if !a.askCloseAction() {
 				e.PreventDefault()
 				a.quitApp()
 				return
 			}
+		}
+		if !a.closeTray {
+			e.PreventDefault()
+			a.quitApp()
+			return
 		}
 		a.win.Hide()
 	})
@@ -411,11 +417,11 @@ func (a *App) ready() {
 	// listens on takes the whole machine offline, which is exactly the
 	// "上不了网，还得去任务管理器杀进程" symptom. Restoring the network is not
 	// optional.
-	// Always bring the selected profile up at launch, the way every mature
-	// Clash client does. Gating this on "auto_start_profile" made a fresh
-	// launch look broken: no listener, no proxy, no network, and the reason
-	// buried in settings.
-	shouldStart := a.profiles.Selected() != ""
+	// "启动时自动启用上次配置" is honoured. It defaults to true, so a fresh
+	// install still comes up the way a mature Clash client does; a user who
+	// unticks it gets a quiet launch and starts the core by hand. The setting
+	// used to be saved and never read, so unticking it changed nothing.
+	shouldStart := a.autoStart && a.profiles.Selected() != ""
 	if shouldStart {
 		a.startCore()
 	}
