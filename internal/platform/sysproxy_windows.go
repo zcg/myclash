@@ -27,11 +27,11 @@ func NewSysProxy() SysProxy {
 // silentProxy implements the interface without touching the registry.
 type silentProxy struct{}
 
-func (silentProxy) Snapshot() (ProxySnapshot, error)        { return ProxySnapshot{}, nil }
-func (silentProxy) Enable(string, int, []string) error      { return nil }
-func (silentProxy) Disable() error                          { return nil }
-func (silentProxy) Enabled() (bool, error)                  { return false, nil }
-func (silentProxy) Restore(ProxySnapshot) error             { return nil }
+func (silentProxy) Snapshot() (ProxySnapshot, error)   { return ProxySnapshot{}, nil }
+func (silentProxy) Enable(string, int, []string) error { return nil }
+func (silentProxy) Disable() error                     { return nil }
+func (silentProxy) Enabled() (bool, error)             { return false, nil }
+func (silentProxy) Restore(ProxySnapshot) error        { return nil }
 
 func (windowsProxy) open() (registry.Key, error) {
 	return registry.OpenKey(registry.CURRENT_USER, inetSettings, registry.QUERY_VALUE|registry.SET_VALUE)
