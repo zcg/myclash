@@ -17,10 +17,11 @@ internal/app/            组合根、页面（page_*.go）、托盘、生命周�
   app.go                 App 结构、Run、ready、启动编排
   core_runtime.go        内核启停状态机（异步、代际保护）
   instance.go            单实例控制 socket + instance.json
-  tray.go                托盘菜单、退出、看门狗
+  tray.go                托盘菜单、退出入口
+  exit_supervisor.go     退出看门狗（先布防，再走 graceful 路径）
   page_*.go              各页面
-  tun_probe.go           TUN 网卡探测（按 198.18.0.1 地址）
-  tun_cleanup.go         网卡清理
+  tun_probe.go           TUN 网卡探测（按名字派生的 GUID）
+  tun_cleanup.go         网卡清理（只清理本应用写入的名字）
   failover.go            节点失效时的自动切换
   ruleset_*.go           规则集本地缓存与本地化
 internal/core/           Host 接口、Embedded（同进程 mihomo）、REST 客户端、日志捕获

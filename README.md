@@ -36,7 +36,7 @@ Rust/Tauri 进程。
 
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| Windows 10 1809+ / Windows 11 | **主要开发与实机测试** | x64 / arm64；TUN 需要管理员权限 |
+| Windows 10 1809+ / Windows 11 | **主要开发与实机测试** | x64 / arm64，两个架构都带管理员清单；TUN 需要管理员权限 |
 | macOS 12+ | 理论可构建，**基本未实机测试** | universal（arm64 + x64）；使用 ad-hoc 签名 |
 | Linux（glibc 2.28+、GTK 3） | 理论可构建，**基本未实机测试** | x64 / arm64；提供 tar.gz、deb、rpm、PKGBUILD |
 
@@ -124,15 +124,16 @@ PKGBUILD
 需要 Go **1.27+**。项目使用 MyGo 的构建命令，不需要 Node.js。
 
 ```bash
-go install github.com/egoist/mygo/cmd/mygo@v0.9.1
+# MyGo 作为 Go tool 固定在 go.mod 里，不需要单独安装
+go run ./internal/winres -arch amd64,arm64   # Windows 资源（清单、图标、版本）
 
 # 当前平台
-mygo build
+go tool mygo build
 
 # 指定平台
-mygo build -platform windows/amd64,windows/arm64
-mygo build -platform darwin/universal
-mygo build -platform linux/amd64,linux/arm64
+go tool mygo build -platform windows/amd64,windows/arm64
+go tool mygo build -platform darwin/universal
+go tool mygo build -platform linux/amd64,linux/arm64
 ```
 
 构建产物在 `build/`（或用 `-o` 指定目录）。在 Windows 上构建安装包时，MyGo
