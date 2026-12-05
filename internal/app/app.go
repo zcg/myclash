@@ -64,10 +64,13 @@ type App struct {
 	streamCancel     context.CancelFunc
 	autoUpdateCancel context.CancelFunc
 
-	mu             sync.Mutex
-	busy           bool
-	phase          corePhase
-	coreGen        int
+	mu      sync.Mutex
+	busy    bool
+	phase   corePhase
+	coreGen int
+	// brokenStreams counts the REST streams that have disconnected for the
+	// current core; three means the core is not serving anything any more.
+	brokenStreams  int
 	restartPending bool
 	elevating      bool
 	instance       *instanceServer
@@ -75,8 +78,12 @@ type App struct {
 	// after the core becomes ready. Using a flag instead of guessing from
 	// timers removes the "请先启动内核" race on launch.
 	restoreSystemProxyOnStart bool
-	errMsg                    string
-	status                    string
+	// crashedProxy records that proxy-snapshot.json was found at startup: the
+	// previous run ended abnormally and the machine may still point at a dead
+	// port. The proxy is restored and the user is told; it is not re-enabled.
+	crashedProxy bool
+	errMsg       string
+	status       string
 
 	subURL           string
 	renameUID        string

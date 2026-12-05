@@ -23,6 +23,10 @@ const (
 	coreStarting
 	coreRunning
 	coreStopping
+	// coreDegraded means the process still owns a started host, but every REST
+	// stream has disconnected: the core is no longer doing its job. The UI must
+	// say so instead of showing "运行中".
+	coreDegraded
 )
 
 func (p corePhase) String() string {
@@ -33,6 +37,8 @@ func (p corePhase) String() string {
 		return "running"
 	case coreStopping:
 		return "stopping"
+	case coreDegraded:
+		return "degraded"
 	default:
 		return "stopped"
 	}
@@ -236,6 +242,7 @@ func (a *App) adoptCore(gen int, host core.Host, client *core.Client) bool {
 	a.host = host
 	a.client = client
 	a.phase = coreRunning
+	a.brokenStreams = 0
 	a.busy = false
 	a.status = "内核已启动"
 	a.errMsg = ""

@@ -274,7 +274,7 @@ func (a *App) startStreams(client *core.Client) {
 			a.paintTraffic()
 		})
 		if err != nil && ctx.Err() == nil {
-			a.setError(fmt.Errorf("流量流断开: %w", err))
+			a.markCoreStreamBroken("流量流", err)
 		}
 	}()
 
@@ -296,7 +296,7 @@ func (a *App) startStreams(client *core.Client) {
 			a.paintConnections()
 		})
 		if err != nil && ctx.Err() == nil {
-			a.setError(fmt.Errorf("连接流断开: %w", err))
+			a.markCoreStreamBroken("连接流", err)
 		}
 	}()
 
@@ -311,7 +311,7 @@ func (a *App) startStreams(client *core.Client) {
 			}
 		})
 		if err != nil && ctx.Err() == nil {
-			a.setError(fmt.Errorf("日志流断开: %w", err))
+			a.markCoreStreamBroken("日志流", err)
 		}
 	}()
 

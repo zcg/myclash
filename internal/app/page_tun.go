@@ -21,8 +21,24 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 
 	card := a.panel(c, p, a.cardOpacity()).Padding(a.cardPad())
 	card.Children(func() {
-		if acrylic.Checkbox(c, p, &a.tunEnable, "启用 TUN").Changed() {
-			a.saveTUN()
+		// The checkbox reflects what is actually in effect, not the stored
+		// preference. Without elevation the preference can be true while no
+		// adapter exists, and a checked box then claims a tunnel that is not
+		// there. Clicking it in that state goes through the elevation path.
+		tunOn := a.tunActive()
+		label := "启用 TUN"
+		if a.tunEnable && !tunOn {
+			label = "启用 TUN（需要管理员权限）"
+		}
+		if acrylic.Checkbox(c, p, &tunOn, label).Changed() {
+			if !tunOn && a.tunEnable {
+				a.tunEnable = false
+				a.saveTUN()
+				a.cleanupTunAdapter("关闭 TUN")
+			} else {
+				a.tunEnable = true
+				a.toggleTUN()
+			}
 		}
 		ui.Text(c, "栈").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		stack := acrylic.SegmentedText(c, p, &a.tunStackIdx, "System", "GVisor", "Mixed", "Mips")

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"myclash/internal/platform"
+	"myclash/internal/settings"
 )
 
 // The system proxy snapshot used to live only in memory. A force-killed (or
@@ -71,8 +72,14 @@ func (a *App) loadProxySnapshot() (persistedSnapshot, bool) {
 	return snap, true
 }
 
-// adoptPersistedSnapshot re-establishes ownership of the system proxy after a
-// crash. Without it, nothing would ever restore the user's original settings.
+// adoptPersistedSnapshot recovers the system proxy after a crash.
+//
+// A snapshot on disk means the previous run ended abnormally: it wrote the file
+// before enabling the proxy and only removes it on a clean exit. The machine may
+// still be pointed at a port that no longer listens, so this launch puts the
+// user's original settings back and TELLS them, instead of silently adopting
+// ownership and re-enabling the proxy on the next start (which is how a crashed
+// session turned into "开机后上不了网").
 func (a *App) adoptPersistedSnapshot(snap persistedSnapshot) {
 	a.proxySnapshot = platform.ProxySnapshot{
 		Enable:     snap.Enable,
@@ -80,6 +87,7 @@ func (a *App) adoptPersistedSnapshot(snap persistedSnapshot) {
 		Override:   snap.Override,
 		AutoConfig: snap.AutoURL,
 	}
+	a.crashedProxy = true
 	// The stored snapshot is only useful while the system proxy is really on.
 	// If the user changed it meanwhile, leave it alone and forget the snapshot.
 	if a.sysproxy == nil {
@@ -92,4 +100,31 @@ func (a *App) adoptPersistedSnapshot(snap persistedSnapshot) {
 	}
 	a.proxyOwned = true
 	a.systemProxy = true
+}
+
+// recoverAfterCrash restores the user's system proxy settings when the previous
+// run ended abnormally, and reports it. It runs on a worker because it talks to
+// the registry and (in the worst case) probes the network.
+func (a *App) recoverAfterCrash() {
+	a.mu.Lock()
+	crashed := a.crashedProxy
+	owned := a.proxyOwned
+	a.mu.Unlock()
+	if !crashed {
+		return
+	}
+	if owned {
+		_ = a.sysproxy.Restore(a.proxySnapshot)
+		a.mu.Lock()
+		a.proxyOwned = false
+		a.systemProxy = false
+		a.crashedProxy = false
+		a.mu.Unlock()
+	}
+	a.clearProxySnapshot()
+	_ = a.settings.Update(func(s *settings.Settings) { s.Proxy.SystemEnabled = false })
+	a.mu.Lock()
+	a.status = "检测到上次异常退出，已还原系统代理；如需重新开启请手动打开"
+	a.mu.Unlock()
+	a.invalidate()
 }

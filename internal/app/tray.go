@@ -70,12 +70,12 @@ func (a *App) trayMenu() *mygo.Menu {
 		radio("全局模式", "global"),
 		radio("直连模式", "direct"),
 		{Type: mygo.MenuItemSeparator},
-		{Label: "TUN 模式", Type: mygo.MenuItemCheckbox, Checked: a.tunEnable, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.tunEnable = !a.tunEnable
+		{Label: tunMenuLabel(a.tunActive(), a.tunEnable), Type: mygo.MenuItemCheckbox, Checked: a.tunActive(), Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.tunEnable = !a.tunActive()
 			a.toggleTUN()
 			a.refreshTrayMenu()
 		}},
-		{Label: "重启内核", Click: func(*mygo.MenuItem, *mygo.Window) {
+		{Label: coreMenuLabel(a.coreDegraded()), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.restartCore()
 		}},
 		{Label: "系统代理", Type: mygo.MenuItemCheckbox, Checked: a.systemProxy, Click: func(*mygo.MenuItem, *mygo.Window) {
@@ -170,4 +170,24 @@ func (a *App) requestRelaunch() {
 	// native loop, and a process left behind would hold the single-instance
 	// lock so the new copy could never start.
 	a.beginSupervisedQuit(func() { mygo.App.Relaunch() }, 15*time.Second)
+}
+
+// tunMenuLabel and coreMenuLabel keep the tray text honest: the checkbox is only
+// checked when TUN is actually in effect (the preference alone is not enough),
+// and a core that has stopped serving says so instead of looking healthy.
+func tunMenuLabel(active, wanted bool) string {
+	if active {
+		return "TUN 模式"
+	}
+	if wanted {
+		return "TUN 模式（需要管理员权限）"
+	}
+	return "TUN 模式"
+}
+
+func coreMenuLabel(degraded bool) string {
+	if degraded {
+		return "重启内核（内核已失联）"
+	}
+	return "重启内核"
 }

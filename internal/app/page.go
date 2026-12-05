@@ -56,20 +56,28 @@ func (a *App) pageOverview(c *ui.Context, p acrylic.Palette) {
 		if acrylic.Checkbox(c, p, &a.systemProxy, "系统代理").Changed() {
 			a.toggleSystemProxy(a.systemProxy)
 		}
-		if acrylic.Checkbox(c, p, &a.tunEnable, "TUN").Changed() {
-			a.toggleTUN()
+		tunOn := a.tunActive()
+		if acrylic.Checkbox(c, p, &tunOn, "TUN").Changed() {
+			a.tunEnable = tunOn
+			if !tunOn {
+				a.cleanupTunAdapter("关闭 TUN")
+				a.saveTUN()
+				if a.coreReady() {
+					a.restartCore()
+				}
+			} else {
+				a.toggleTUN()
+			}
 		}
 	})
 	a.errorBar(c, p)
 
 	ui.Row(c).Gap(8).Wrap().Children(func() {
 		acrylic.Chip(c, p, modeLabel(s.Mode), p.InkSubtle)
-		if a.tunEnable {
-			if platform.IsElevated() {
-				acrylic.Chip(c, p, "TUN 已授权", p.Success)
-			} else {
-				acrylic.Chip(c, p, "TUN 待管理员授权", p.Danger)
-			}
+		if a.tunActive() {
+			acrylic.Chip(c, p, "TUN 已启用", p.Success)
+		} else if a.tunEnable {
+			acrylic.Chip(c, p, "TUN 需要管理员权限", p.Danger)
 		} else {
 			acrylic.Chip(c, p, "TUN 关闭", p.InkSubtle)
 		}

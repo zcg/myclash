@@ -430,7 +430,12 @@ func (a *App) ready() {
 	// having a profile must not change the machine's network settings: that is
 	// how a working machine ends up offline after opening a client with an
 	// expired subscription.
-	if s.Proxy.SystemEnabled {
+	// A crashed previous run leaves proxy-snapshot.json behind. Restore the
+	// machine's original proxy settings first and say so: re-enabling the
+	// proxy from a stale setting is what made an expired subscription look like
+	// "开机后上不了网" with no explanation.
+	go a.recoverAfterCrash()
+	if s.Proxy.SystemEnabled && !a.crashedProxy {
 		a.mu.Lock()
 		a.restoreSystemProxyOnStart = true
 		a.mu.Unlock()
