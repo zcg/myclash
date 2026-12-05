@@ -533,7 +533,7 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, i18n.T("常规", "General")).FontSize(a.fs(15)).Bold()
 		ui.Text(c, "启动、关闭与登录时的应用行为。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		ui.Text(c, "语言").FontSize(a.fs(11)).TextColor(p.InkSubtle)
-		if seg := acrylic.SegmentedText(c, p, &a.languageIdx, "跟随系统", "简体中文", "English"); seg.Changed() {
+		if seg := acrylic.SegmentedText(c, p, &a.languageIdx, "跟随系统", "简体中文", "English（部分）"); seg.Changed() {
 			lang := "auto"
 			if a.languageIdx == 1 {
 				lang = "zh-CN"
