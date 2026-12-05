@@ -31,7 +31,8 @@ _Avoid_: 合并配置、补丁
 _Avoid_: 脚本、JS 配置
 
 **Last Known Good（最近可用配置）**:
-最近一次通过校验并成功加载的 Runtime Config；切换失败时回到它。
+最近一次通过校验并成功加载的 Runtime Config。**当前尚未实现自动回退**：
+配置加载失败时界面显示错误与日志位置，由用户手动切换或修正。
 _Avoid_: 备份、回滚点
 
 **Subscription Sync（订阅同步）**:
@@ -45,15 +46,17 @@ _Avoid_: 更新
 ### 内核
 
 **Core（内核）**:
-mihomo 实例，负责代理、规则、DNS 与 TUN 的实际转发；编译进应用，随应用更新（ADR-0012）。
+mihomo 实例，负责代理、规则、DNS 与 TUN 的实际转发；编译进应用，随应用更新。
 _Avoid_: 核心、代理引擎
 
-**Agent（后台代理进程）**:
-轻量模式下的无窗口进程，拥有内核、托盘、系统代理/TUN 与单实例锁。
+**Agent（后台代理进程）**: 已删除的概念（0.12 起只保留单进程）。
+早期版本的 lightweight 模式曾把内核放进一个无窗口进程；它带来的双实例、
+退出残留与代理状态不一致问题远大于收益，已整体移除。此处保留词条只为解释
+旧日志与旧讨论中的用法，新代码与新文档不再使用。
 _Avoid_: 服务、守护进程（易与提权助手混淆）
 
 **Run Mode（运行模式）**:
-standard（GUI 内嵌内核，单进程）或 lightweight（Agent 持有内核，GUI 按需附着）。
+只有 standard：GUI 内嵌内核，单进程。见 [01-architecture.md](docs/01-architecture.md)。
 _Avoid_: 内核模式、代理模式
 
 **Core Host（内核宿主）**:
