@@ -175,24 +175,49 @@ func (a *App) restartCore() {
 }
 
 func (a *App) restartCoreNow() {
-	a.stopCoreAndWait()
+	if err := a.stopCoreAndWait(); err != nil {
+		a.mu.Lock()
+		a.restartPending = false
+		a.mu.Unlock()
+		a.setError(err)
+		return
+	}
 	a.mu.Lock()
 	a.restartPending = false
 	a.mu.Unlock()
 	a.startCore()
 }
 
-// stopCoreAndWait stops the core and waits for the shutdown goroutine, with
-// the same bounded timeout used by stopCoreAsync.
-func (a *App) stopCoreAndWait() {
+// stopCoreAndWait stops the core and waits for the shutdown goroutine.
+//
+// It returns an error when the previous generation never reported "stopped".
+// Callers must not start a new core in that case: startCore silently ignores a
+// coreStopping phase, so the app used to sit on "正在停止内核…" forever with every
+// start/stop button dead, after a single slow shutdown.
+// coreStopWait bounds how long a restart waits for the previous generation to
+// report "stopped". It is a variable so tests can shrink it.
+var coreStopWait = coreStopTimeout + 2*time.Second
+
+func (a *App) stopCoreAndWait() error {
 	a.stopCoreAsync()
-	deadline := time.Now().Add(coreStopTimeout + 2*time.Second)
+	deadline := time.Now().Add(coreStopWait)
 	for time.Now().Before(deadline) {
 		if phase, _ := a.coreStatus(); phase == coreStopped {
-			return
+			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	a.mu.Lock()
+	if a.phase == coreStopping {
+		// The shutdown worker never reported back (a wedged host.Stop). Recover
+		// the state machine so the user can try again instead of being stuck.
+		a.phase = coreStopped
+		a.busy = false
+		a.status = "内核停止超时，已重置状态"
+	}
+	a.mu.Unlock()
+	a.invalidate()
+	return errors.New("内核停止超时：后台未能确认关闭，已重置状态，请重新启动内核")
 }
 
 // adoptCore publishes a successfully started core. It returns false when a
