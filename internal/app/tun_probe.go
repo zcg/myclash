@@ -290,7 +290,11 @@ func (a *App) guardTUNAdapter(gen int, device string) {
 	ticker := time.NewTicker(tunGuardInterval)
 	defer ticker.Stop()
 	misses := 0
-	restarts := 0
+	// The counter is on the App, not a local: restartCore bumps coreGen, which
+	// ends this goroutine, and a per-goroutine counter therefore restarted from
+	// zero every time. The cap never applied and a broken driver turned into an
+	// endless 15-second restart loop that tore down the user's connections.
+	restarts := func() int { a.mu.Lock(); defer a.mu.Unlock(); return a.tunGuardRestarts }
 	for range ticker.C {
 		if !a.coreGenIs(gen) {
 			return
@@ -310,20 +314,22 @@ func (a *App) guardTUNAdapter(gen int, device string) {
 		if misses < tunGuardMisses {
 			continue
 		}
-		if restarts >= tunGuardMaxRestarts {
+		if restarts() >= tunGuardMaxRestarts {
 			a.writeLogFile(core.LogEntry{Type: "error",
-				Payload: fmt.Sprintf("TUN 网卡连续 %d 次重建失败，已停止自动重启；请查看日志中的 TUN 报错", restarts)})
+				Payload: fmt.Sprintf("TUN 网卡连续 %d 次重建失败，已停止自动重启；请查看日志中的 TUN 报错", restarts())})
 			a.mu.Lock()
 			a.errMsg = "TUN 网卡无法重建：" + a.explainTUNFailure()
 			a.mu.Unlock()
 			a.invalidate()
 			return
 		}
-		restarts++
+		a.mu.Lock()
+		a.tunGuardRestarts++
+		a.mu.Unlock()
 		misses = 0
 		a.writeLogFile(core.LogEntry{Type: "warning",
 			Payload: fmt.Sprintf("TUN 网卡在运行中消失，正在重启内核以重建虚拟网卡（第 %d/%d 次）",
-				restarts, tunGuardMaxRestarts)})
+				restarts(), tunGuardMaxRestarts)})
 		a.mu.Lock()
 		a.tunAdapter = tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
 		a.tunAdapterPresent = false

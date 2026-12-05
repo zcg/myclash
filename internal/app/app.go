@@ -70,10 +70,14 @@ type App struct {
 	coreGen int
 	// brokenStreams counts the REST streams that have disconnected for the
 	// current core; three means the core is not serving anything any more.
-	brokenStreams  int
-	restartPending bool
-	elevating      bool
-	instance       *instanceServer
+	brokenStreams int
+	// tunGuardRestarts counts automatic TUN rebuilds for the current session.
+	// It lives on the App because restartCore changes coreGen, and a
+	// guard-local counter reset with every restart, defeating the cap.
+	tunGuardRestarts int
+	restartPending   bool
+	elevating        bool
+	instance         *instanceServer
 	// pendingRestore is set when the app should re-apply the system proxy
 	// after the core becomes ready. Using a flag instead of guessing from
 	// timers removes the "请先启动内核" race on launch.

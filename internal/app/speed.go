@@ -49,6 +49,9 @@ func (a *App) testSpeed(group, name string) {
 		return
 	}
 	port := a.settings.Get().Core.MixedPort
+	a.mu.Lock()
+	gen := a.coreGen
+	a.mu.Unlock()
 	go func() {
 		mbps, err := a.measureSpeed(client, group, name, port, speedURL)
 		if err != nil {
@@ -57,6 +60,10 @@ func (a *App) testSpeed(group, name string) {
 		}
 		a.updateUI(func() {
 			a.mu.Lock()
+			if a.coreGen != gen {
+				a.mu.Unlock()
+				return
+			}
 			a.speeds[name] = mbps
 			delete(a.speedErrs, name)
 			a.status = fmt.Sprintf("%s 测速 %.1f Mbps", name, mbps)

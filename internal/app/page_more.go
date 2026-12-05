@@ -301,10 +301,16 @@ func (a *App) toggleLogsPaused() {
 	a.logsPaused = true
 }
 
+// filterConnections returns a slice the caller owns.
+//
+// The empty query used to return the input slice directly, and sortConnections
+// then sorted it in place. The input comes from State.View(), which documents
+// its slices as read-only and shares them with the connections stream, so every
+// rendered frame rewrote the snapshot the background goroutine was publishing.
 func filterConnections(in []core.Connection, q string) []core.Connection {
 	q = strings.ToLower(strings.TrimSpace(q))
 	if q == "" {
-		return in
+		return append([]core.Connection(nil), in...)
 	}
 	out := make([]core.Connection, 0, len(in))
 	for _, c := range in {

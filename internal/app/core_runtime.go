@@ -148,7 +148,8 @@ func (a *App) stopCoreAsync() {
 			done()
 		}
 		a.mu.Lock()
-		if a.coreGen == gen {
+		current := a.coreGen == gen
+		if current {
 			a.phase = coreStopped
 			a.busy = false
 			a.status = "内核已停止"
@@ -157,7 +158,13 @@ func (a *App) stopCoreAsync() {
 		// A stopped core means the local port is about to close. Leaving the
 		// system proxy pointed at it is the "关掉内核后上不了网" bug, so restore
 		// the original settings instead of waiting for a clean exit.
-		a.disableSystemProxyQuietly("内核已停止，已恢复原始系统代理设置")
+		//
+		// Only when this stop is still current: on a restart, a new generation
+		// may already have adopted a core and re-enabled the proxy, and the old
+		// stop goroutine waking up late must not switch it off again.
+		if current {
+			a.disableSystemProxyQuietly("内核已停止，已恢复原始系统代理设置")
+		}
 		a.invalidate()
 	}()
 }

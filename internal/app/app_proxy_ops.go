@@ -83,9 +83,18 @@ func (a *App) testDelay(name string) {
 }
 
 func (a *App) probeDelay(client *core.Client, name, testURL string) {
+	a.mu.Lock()
+	gen := a.coreGen
+	a.mu.Unlock()
 	ms, err := client.Delay(context.Background(), name, testURL, 5000)
 	a.updateUI(func() {
 		a.mu.Lock()
+		// A restart changes coreGen; a result from the previous core names nodes
+		// that may no longer exist and must not overwrite the new view.
+		if a.coreGen != gen {
+			a.mu.Unlock()
+			return
+		}
 		if err != nil {
 			a.delayErrs[name] = "超时"
 			delete(a.delays, name)

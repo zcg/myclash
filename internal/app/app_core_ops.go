@@ -140,6 +140,7 @@ func (a *App) stopCore() {
 func (a *App) refreshProxies() {
 	a.mu.Lock()
 	client := a.client
+	gen := a.coreGen
 	a.mu.Unlock()
 	if client == nil {
 		return
@@ -151,6 +152,12 @@ func (a *App) refreshProxies() {
 			return
 		}
 		a.mu.Lock()
+		if a.coreGen != gen {
+			// The core was restarted while the request was in flight; this
+			// response describes the previous core's node table.
+			a.mu.Unlock()
+			return
+		}
 		a.proxyCacheGen++
 		a.proxyNameCache = map[string][]string{}
 		valid := make(map[string]bool, len(proxies))

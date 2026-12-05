@@ -246,6 +246,9 @@ func (a *App) setRuleDisabled(index int, disabled bool) {
 func (a *App) toggleTUN() {
 	a.saveTUN()
 	if !a.tunEnable {
+		a.mu.Lock()
+		a.tunGuardRestarts = 0
+		a.mu.Unlock()
 		// TUN off: the adapter is our resource and must disappear now, not
 		// after the next crash is cleaned up by hand.
 		a.cleanupTunAdapter("关闭 TUN")

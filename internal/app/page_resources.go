@@ -92,6 +92,9 @@ func (a *App) refreshProviders() {
 	if client == nil {
 		return
 	}
+	a.mu.Lock()
+	gen := a.coreGen
+	a.mu.Unlock()
 	go func() {
 		proxies, err := client.ProxyProviders(a.ctx)
 		if err != nil {
@@ -104,6 +107,12 @@ func (a *App) refreshProviders() {
 			return
 		}
 		a.updateUI(func() {
+			a.mu.Lock()
+			stale := a.coreGen != gen
+			a.mu.Unlock()
+			if stale {
+				return
+			}
 			a.proxyProviders = proxies
 			a.ruleProviders = rules
 		})
