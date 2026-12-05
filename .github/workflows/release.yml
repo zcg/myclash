@@ -155,29 +155,18 @@ jobs:
           done
           exit $status
 
-      - name: Make release asset names unique
+      # Keep the canonical names. install.ps1 fetches "SHA256SUMS" from the
+      # release, so renaming it to "SHA256SUMS-<platform>" made the one-click
+      # installer 404 on every release. Collisions are resolved in the release
+      # job, which assembles one flat asset set.
+      - name: Name the Windows executables per architecture
         shell: bash
         run: |
-          if [ -f dist/SHA256SUMS ]; then
-            mv dist/SHA256SUMS "dist/SHA256SUMS-${{ matrix.artifact }}"
-          fi
-
           for dir in dist/windows-*; do
             [ -d "$dir" ] || continue
             arch="${dir##*-}"
             if [ -f "$dir/myclash.exe" ]; then
               mv "$dir/myclash.exe" "$dir/myclash-windows-$arch.exe"
-            fi
-            if [ -f "$dir/install.ps1" ]; then
-              mv "$dir/install.ps1" "$dir/install-windows-$arch.ps1"
-            fi
-          done
-
-          for dir in dist/linux-*; do
-            [ -d "$dir" ] || continue
-            arch="${dir##*-}"
-            if [ -f "$dir/PKGBUILD" ]; then
-              mv "$dir/PKGBUILD" "$dir/PKGBUILD-linux-$arch"
             fi
           done
 
@@ -197,11 +186,29 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: release
-          merge-multiple: true
+          path: incoming
+          merge-multiple: false
 
-      - name: List release assets
-        run: find release -type f | sort
+      # Flatten the per-platform artifact directories. Every name is unique
+      # except SHA256SUMS and install.ps1; the latter is identical on all
+      # platforms, and the checksum file is regenerated below from the final
+      # asset set, so it always matches what the installer downloads.
+      - name: Assemble release assets
+        run: |
+          mkdir -p release
+          find incoming -type f \( -name SHA256SUMS -o -name install.ps1 \) -delete
+          find incoming -mindepth 2 -type f | while read -r f; do
+            base=$(basename "$f")
+            if [ -f "release/$base" ]; then
+              echo "::error::duplicate release asset name: $base"
+              exit 1
+            fi
+            cp "$f" "release/$base"
+          done
+          cp "$(find incoming -type f -name install.ps1 | head -1)" release/install.ps1
+          ( cd release && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS )
+          echo "--- release assets ---"
+          ls -l release
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -209,7 +216,7 @@ jobs:
           name: myclash ${{ needs.prepare.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           overwrite_files: true
           files: |
             release/**/*.exe
@@ -220,5 +227,5 @@ jobs:
             release/**/*.pkg.tar.zst
             release/**/PKGBUILD*
             release/**/update-*.json
-            release/**/SHA256SUMS-*
-            release/**/install*.ps1
+            release/SHA256SUMS
+            release/install.ps1
