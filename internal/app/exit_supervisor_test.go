@@ -23,12 +23,12 @@ func withTestSupervisor(t *testing.T, fn func(a *App, forceQuitCalls *atomic.Int
 	defer exitSupervisorTestMu.Unlock()
 
 	calls := &atomic.Int32{}
-	prevQuit, prevOnce := forceQuit, exitSupervisor.once
+	prevQuit := forceQuit
+	prevArmed := exitSupervisorArmed.Swap(false)
 	forceQuit = func() { calls.Add(1) }
-	exitSupervisor.once = sync.Once{}
 	defer func() {
 		forceQuit = prevQuit
-		exitSupervisor.once = prevOnce
+		exitSupervisorArmed.Store(prevArmed)
 	}()
 	a := newTestApp(t)
 	fn(a, calls)

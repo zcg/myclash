@@ -2,7 +2,7 @@ package app
 
 import (
 	"os"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"myclash/internal/platform"
@@ -32,17 +32,12 @@ import (
 // The watchdog is armed *before* the graceful request, so a hang inside that
 // request cannot disarm it.
 
-var exitSupervisor struct {
-	once sync.Once
-}
+// exitSupervisorArmed records whether the one-shot supervisor has run. It is an
+// atomic flag rather than sync.Once so tests can reset it without copying a
+// lock (go vet rejects that), and it keeps the "one supervisor per process"
+// guarantee in production.
+var exitSupervisorArmed atomic.Bool
 
-// forceQuit ends the process. It is a variable so tests can install a recorder
-// instead of really terminating the test binary: a test that calls the real one
-// kills the whole suite and makes `go test` report "ok" for the tests that never
-// ran. That is how every test after this file silently stopped executing.
-//
-// The fallback os.Exit lives here too, not next to the call site: otherwise a
-// recorded ForceQuit would fall straight through into a real exit.
 var forceQuit = func() {
 	platform.ForceQuit()
 	os.Exit(0)
@@ -54,37 +49,38 @@ var forceQuit = func() {
 // own goroutine so the watchdog is already counting.
 func (a *App) beginSupervisedQuit(graceful func(), budget time.Duration) {
 	a.forceQuit.Store(true)
-	exitSupervisor.once.Do(func() {
+	if exitSupervisorArmed.Swap(true) {
+		return
+	}
+	go func() {
+		// Let cleanup run, but never let it decide whether we exit.
+		cleaned := make(chan struct{})
 		go func() {
-			// Let cleanup run, but never let it decide whether we exit.
-			cleaned := make(chan struct{})
-			go func() {
-				defer close(cleaned)
-				a.cleanupTunAdapter("退出")
-				a.disableSystemProxyQuietly("退出，已恢复系统代理")
-			}()
-			select {
-			case <-cleaned:
-			case <-time.After(budget / 2):
-				a.writeLogFile(coreEntry("warning", "退出清理超时，继续结束进程"))
-			}
+			defer close(cleaned)
+			a.cleanupTunAdapter("退出")
+			a.disableSystemProxyQuietly("退出，已恢复系统代理")
 		}()
-
-		go func() {
-			time.Sleep(budget)
-			// Still here: the graceful path did not finish. Stop the process
-			// with the OS, which cannot be blocked by a stuck event loop.
-			a.writeLogFile(coreEntry("warning", "退出超时，强制结束进程"))
-			forceQuit()
-		}()
-
-		// Run the graceful path on its own goroutine: MyGo's Quit posts to the
-		// main loop and can block when that loop is the thing that is stuck.
-		// The supervisor must never share that fate.
-		if graceful != nil {
-			go graceful()
+		select {
+		case <-cleaned:
+		case <-time.After(budget / 2):
+			a.writeLogFile(coreEntry("warning", "退出清理超时，继续结束进程"))
 		}
-	})
+	}()
+
+	go func() {
+		time.Sleep(budget)
+		// Still here: the graceful path did not finish. Stop the process
+		// with the OS, which cannot be blocked by a stuck event loop.
+		a.writeLogFile(coreEntry("warning", "退出超时，强制结束进程"))
+		forceQuit()
+	}()
+
+	// Run the graceful path on its own goroutine: MyGo's Quit posts to the
+	// main loop and can block when that loop is the thing that is stuck.
+	// The supervisor must never share that fate.
+	if graceful != nil {
+		go graceful()
+	}
 }
 
 // quitBudget bounds the whole quit sequence. A normal quit finishes in well
