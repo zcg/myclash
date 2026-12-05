@@ -95,7 +95,7 @@ wintun.CreateAdapter(name, "Wintun", &hash)
 删除规则（`internal/platform/tun_windows.go`）：
 
 1. 只考虑本应用写入配置的名字；`Meta` 永远不在删除名单里。
-2. 只删除 PnP 实例 ID 带合法 GUID 的设备；`ROOT\WINTUN\0` 这类没有身份的设备不动。
+2. 只删除 PnP 实例 ID 带合法 GUID 的设备；`ROOT\WINTUN\0000` 这类没有身份的设备不动。
 3. 设备绑定了活动接口（LUID 非零）时不删除——那说明有进程正在用它。
 4. 枚举失败时拒绝删除，而不是当成「没有设备」。
 
