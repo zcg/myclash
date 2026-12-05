@@ -121,9 +121,12 @@ func writeZip(dest, dataDir string, includeProfiles bool) error {
 	defer f.Close()
 	zw := zip.NewWriter(f)
 	defer zw.Close()
-	files := []string{"settings.yaml", "profiles.yaml", "window-state.json"}
+	// 诊断包 is sent to someone else, so it must not contain the file with the
+	// WebDAV password (and the subscription tokens in profiles.yaml). A backup
+	// is meant to be restored, so it needs both.
+	files := []string{"window-state.json"}
 	if includeProfiles {
-		files = append(files, "logs/core.log", "overrides", "profiles")
+		files = append(files, "settings.yaml", "profiles.yaml", "logs/core.log", "overrides", "profiles")
 	}
 	for _, rel := range files {
 		p := filepath.Join(dataDir, rel)

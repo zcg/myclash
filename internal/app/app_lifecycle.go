@@ -410,6 +410,7 @@ func (a *App) ready() {
 		}
 	})
 	a.setupTray()
+	a.startTrayStateWatch()
 	a.registerHotkeys()
 
 	// Start the core when the user asked for it, and also whenever the system
