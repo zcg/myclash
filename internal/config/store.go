@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -160,29 +158,11 @@ func (s *Store) AddSubscription(ctx context.Context, name, rawURL string) (Profi
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return Profile{}, errors.New("config: subscription URL must be http(s)")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	raw, userinfo, err := fetchSubscriptionWithInfo(ctx, rawURL, "clash-verge/v2.4.2")
 	if err != nil {
 		return Profile{}, err
 	}
-	req.Header.Set("User-Agent", "clash-verge/v2.4.2")
-	tr := &http.Transport{Proxy: nil}
-	defer tr.CloseIdleConnections()
-	hc := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: tr,
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return Profile{}, fmt.Errorf("config: download: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return Profile{}, fmt.Errorf("config: download: %s", resp.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return Profile{}, fmt.Errorf("config: read subscription: %w", err)
-	}
+	_ = userinfo
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = u.Hostname()
@@ -197,7 +177,7 @@ func (s *Store) AddSubscription(ctx context.Context, name, rawURL string) (Profi
 		Source:    "subscription",
 		URL:       rawURL,
 		UpdatedAt: time.Now(),
-		Userinfo:  parseUserinfo(resp.Header.Get("subscription-userinfo")),
+		Userinfo:  userinfo,
 	}
 	if err := os.WriteFile(s.pathFor(uid), raw, 0o600); err != nil {
 		return Profile{}, fmt.Errorf("config: write profile: %w", err)
@@ -338,31 +318,7 @@ func (s *Store) Sync(ctx context.Context, uid string) (Profile, error) {
 }
 
 func fetchSubscription(ctx context.Context, rawURL string) ([]byte, *Userinfo, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, nil, errors.New("config: subscription URL must be http(s)")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("User-Agent", "clash-verge/v2.4.2")
-	tr := &http.Transport{Proxy: nil}
-	defer tr.CloseIdleConnections()
-	hc := &http.Client{Timeout: 30 * time.Second, Transport: tr}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("config: download: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("config: download: %s", resp.Status)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return nil, nil, fmt.Errorf("config: read subscription: %w", err)
-	}
-	return raw, parseUserinfo(resp.Header.Get("subscription-userinfo")), nil
+	return fetchSubscriptionWithInfo(ctx, rawURL, "clash-verge/v2.4.2")
 }
 
 func (s *Store) overridePath(uid string) string {
