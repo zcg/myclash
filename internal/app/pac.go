@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,15 +26,16 @@ func (a *App) startPAC() (string, error) {
 		port := s.Core.MixedPort
 		bypass := strings.Join(s.Proxy.Bypass, "|")
 		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
+		bypassJS, _ := json.Marshal(bypass)
 		fmt.Fprintf(w, `function FindProxyForURL(url, host) {
   if (isPlainHostName(host) || host == "localhost" || shExpMatch(host, "127.*")) return "DIRECT";
-  var bypass = %q.split("|");
+  var bypass = %s.split("|");
   for (var i = 0; i < bypass.length; i++) {
     if (bypass[i] && shExpMatch(host, bypass[i])) return "DIRECT";
   }
   return "PROXY 127.0.0.1:%d; DIRECT";
 }
-`, bypass, port)
+`, string(bypassJS), port)
 	})
 	srv := &http.Server{Handler: mux}
 	a.pacServer = srv
