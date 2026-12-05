@@ -36,6 +36,18 @@ var exitSupervisor struct {
 	once sync.Once
 }
 
+// forceQuit ends the process. It is a variable so tests can install a recorder
+// instead of really terminating the test binary: a test that calls the real one
+// kills the whole suite and makes `go test` report "ok" for the tests that never
+// ran. That is how every test after this file silently stopped executing.
+//
+// The fallback os.Exit lives here too, not next to the call site: otherwise a
+// recorded ForceQuit would fall straight through into a real exit.
+var forceQuit = func() {
+	platform.ForceQuit()
+	os.Exit(0)
+}
+
 // beginSupervisedQuit starts the quit sequence and guarantees the process ends.
 //
 // graceful is the best-effort path (MyGo's quit). It may block; it runs on its
@@ -63,9 +75,7 @@ func (a *App) beginSupervisedQuit(graceful func(), budget time.Duration) {
 			// Still here: the graceful path did not finish. Stop the process
 			// with the OS, which cannot be blocked by a stuck event loop.
 			a.writeLogFile(coreEntry("warning", "退出超时，强制结束进程"))
-			platform.ForceQuit()
-			// ForceQuit does not return; if it somehow does, exit anyway.
-			os.Exit(0)
+			forceQuit()
 		}()
 
 		// Run the graceful path on its own goroutine: MyGo's Quit posts to the
