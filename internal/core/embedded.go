@@ -29,6 +29,11 @@ type Embedded struct {
 	home     string
 	endpoint Endpoint
 	started  bool
+	// general is the last applied config's general section. Stop needs the real
+	// port numbers to close the listeners that executor.Shutdown leaves open;
+	// reading them back from the config is exact, while reusing the YAML would
+	// miss defaults and script overrides.
+	general *mihomoconfig.General
 }
 
 func NewEmbedded(home string, controllerPort int) (*Embedded, error) {
@@ -65,12 +70,17 @@ func (e *Embedded) Start(ctx context.Context, cfg []byte) error {
 	// Disable /restart, /upgrade and config writes: an app embedding mihomo
 	// must not let a local page replace its binary or restart the GUI.
 	route.SetEmbedMode(true)
+	parsed, err := executor.ParseWithBytes(cfg)
+	if err != nil {
+		return fmt.Errorf("core: parse config: %w", err)
+	}
 	if err := hub.Parse(cfg,
 		hub.WithExternalController(e.endpoint.Addr),
 		hub.WithSecret(e.endpoint.Secret),
 	); err != nil {
 		return fmt.Errorf("core: start: %w", err)
 	}
+	e.general = parsed.General
 	e.started = true
 	return nil
 }
@@ -90,6 +100,7 @@ func (e *Embedded) reloadLocked(cfg []byte) error {
 		return fmt.Errorf("core: parse config: %w", err)
 	}
 	executor.ApplyConfig(parsed, false)
+	e.general = parsed.General
 	return nil
 }
 
@@ -113,6 +124,22 @@ func (e *Embedded) Stop(ctx context.Context) error {
 	if !e.started {
 		return nil
 	}
+	var general *mihomoconfig.General
+	if e.general != nil {
+		general = e.general
+	} else {
+		general = &mihomoconfig.General{}
+	}
+	// executor.Shutdown only closes the TUN listener, saves the fake-ip pool and
+	// cleans iptables. It leaves the mixed/socks/http/redirect listeners and the
+	// REST controller bound, so "stop" used to leave 127.0.0.1:7890 forwarding
+	// traffic and 9090 reachable, and the next start silently moved to a random
+	// port because the configured one was still taken.
+	//
+	// Close them explicitly. Port 0 makes each ReCreate* close its listener and
+	// not open a new one (genAddr(0) is rejected by portIsZero).
+	shutdownListeners(general)
+	route.ReCreateServer(&route.Config{})
 	executor.Shutdown()
 	// executor.Shutdown closes the TUN listener, which deletes the adapter, but
 	// leaves listener.LastTunConf set. ReCreateTun returns early when the config
@@ -121,8 +148,28 @@ func (e *Embedded) Stop(ctx context.Context) error {
 	// virtual NIC and TUN silently stopped working. Clearing it makes the next
 	// start build the adapter again.
 	listener.LastTunConf = LC.Tun{}
+	e.general = nil
 	e.started = false
 	return nil
+}
+
+// shutdownListeners closes every inbound listener that executor.Shutdown leaves
+// open. Port 0 means "close, do not reopen": ReCreate* compares the new address
+// with the live one, closes the old listener when they differ, and returns early
+// on a zero port. The inbound listeners (the `listeners:` block) are dropped
+// with dropOld=true.
+func shutdownListeners(general *mihomoconfig.General) {
+	listener.PatchInboundListeners(nil, tunnel.Tunnel, true)
+	listener.SetAllowLan(general.AllowLan)
+	listener.SetBindAddress(general.BindAddress)
+	listener.ReCreateHTTP(0, tunnel.Tunnel)
+	listener.ReCreateSocks(0, tunnel.Tunnel)
+	listener.ReCreateRedir(0, tunnel.Tunnel)
+	listener.ReCreateTProxy(0, tunnel.Tunnel)
+	listener.ReCreateMixed(0, tunnel.Tunnel)
+	listener.ReCreateShadowSocks("", tunnel.Tunnel)
+	listener.ReCreateVmess("", tunnel.Tunnel)
+	listener.ReCreateTuic(LC.TuicServer{}, tunnel.Tunnel)
 }
 
 func (e *Embedded) Endpoint() Endpoint { return e.endpoint }

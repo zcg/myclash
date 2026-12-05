@@ -2,8 +2,10 @@ package core
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -116,4 +118,87 @@ func TestNewEmbeddedCreatesHome(t *testing.T) {
 	if _, err := os.Stat(home); err != nil {
 		t.Fatalf("home not created: %v", err)
 	}
+}
+
+// Stop must release every listener, not just the TUN one.
+//
+// executor.Shutdown only closes the TUN listener. The mixed proxy and the REST
+// controller stayed bound after "stop": traffic kept flowing through a core the
+// UI reported as stopped, and the next start silently moved the controller to a
+// random port because the configured one was still taken.
+func TestStopReleasesMixedAndControllerPorts(t *testing.T) {
+	home, err := os.MkdirTemp("", "myclash-core-stop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// mihomo keeps cache.db open until process exit; leaving the temp dir is
+	// the same trade-off as TestEmbeddedLifecycle.
+
+	freePort := func() int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		return ln.Addr().(*net.TCPAddr).Port
+	}
+	mixed := freePort()
+	ctlPort := freePort()
+	cfg := []byte("mixed-port: " + strconv.Itoa(mixed) + "\n" +
+		"allow-lan: false\nmode: rule\nlog-level: warning\nipv6: false\n" +
+		"proxies: []\nproxy-groups: []\nrules:\n  - MATCH,DIRECT\n")
+
+	h, err := NewEmbedded(home, ctlPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := h.Start(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mixedAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(mixed))
+	ctlAddr := h.Endpoint().Addr
+	if !portOpen(t, mixedAddr) {
+		t.Fatalf("mixed port %s is not listening after Start", mixedAddr)
+	}
+	if !portOpen(t, ctlAddr) {
+		t.Fatalf("controller %s is not listening after Start", ctlAddr)
+	}
+
+	if err := h.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closing happens in the listener goroutines; give it a moment, but fail
+	// rather than sleep forever.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !portOpen(t, mixedAddr) && !portOpen(t, ctlAddr) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if portOpen(t, mixedAddr) {
+		t.Errorf("mixed port %s is still listening after Stop", mixedAddr)
+	}
+	if portOpen(t, ctlAddr) {
+		t.Errorf("controller %s is still listening after Stop", ctlAddr)
+	}
+	// And the configured controller port must be reusable for the next start.
+	ln, err := net.Listen("tcp", ctlAddr)
+	if err != nil {
+		t.Fatalf("controller port was not released: %v", err)
+	}
+	_ = ln.Close()
+}
+
+func portOpen(t *testing.T, addr string) bool {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
