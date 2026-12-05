@@ -18,6 +18,9 @@ type UWPApp struct {
 }
 
 func ListUWP() ([]UWPApp, error) {
+	if isQuiet() {
+		return nil, nil
+	}
 	script := `$start = @{}; Get-StartApps -ErrorAction SilentlyContinue | ForEach-Object { $start[$_.AppID] = $_.Name }
 $apps = Get-AppxPackage | Where-Object { -not $_.IsFramework -and $_.PackageFullName } | ForEach-Object {
   $dn = $_.Name
@@ -87,6 +90,9 @@ func SetUWPLoopbackMany(packages []string, enable bool) error {
 		}
 	}
 	if len(quoted) == 0 {
+		return nil
+	}
+	if isQuiet() {
 		return nil
 	}
 	if IsElevated() {

@@ -186,6 +186,9 @@ func removeDevice(id string) error {
 }
 
 func run(name string, args ...string) (string, error) {
+	if isQuiet() {
+		return "", nil
+	}
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	done := make(chan struct{})

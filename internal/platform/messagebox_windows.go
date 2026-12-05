@@ -26,6 +26,9 @@ const (
 // only before the app's event loop exists (for example when a previous instance
 // holds the single-instance lock), where mygo.Dialog is not available yet.
 func MessageBox(title, text string) bool {
+	if isQuiet() {
+		return false
+	}
 	t, _ := windows.UTF16PtrFromString(title)
 	b, _ := windows.UTF16PtrFromString(text)
 	r, _, _ := procMessageBoxW.Call(0,
@@ -37,6 +40,9 @@ func MessageBox(title, text string) bool {
 
 // InfoBox shows a one-button message; used for startup failures.
 func InfoBox(title, text string) {
+	if isQuiet() {
+		return
+	}
 	t, _ := windows.UTF16PtrFromString(title)
 	b, _ := windows.UTF16PtrFromString(text)
 	_, _, _ = procMessageBoxW.Call(0,

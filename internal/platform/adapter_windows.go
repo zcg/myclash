@@ -86,6 +86,9 @@ func AdapterGUIDExists(guid string) bool {
 }
 
 func runHidden(name string, args ...string) (string, error) {
+	if isQuiet() {
+		return "", nil
+	}
 	cmd := exec.Command(name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	out, err := cmd.Output()

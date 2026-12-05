@@ -112,5 +112,8 @@ func quoteParams(args []string) string {
 // The child is an ordinary instance: it takes the same single-instance lock,
 // which is why the caller must exit right after this succeeds.
 func StartElevated(exe, wd string, args []string) error {
+	if isQuiet() {
+		return nil
+	}
 	return shellExecuteRunAs(exe, quoteParams(args), wd)
 }
