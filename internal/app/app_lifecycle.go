@@ -161,6 +161,15 @@ func (a *App) ready() {
 		a.mu.Unlock()
 	}
 	a.loadTrafficHistory(dir)
+	// %APPDATA% inherits an ACE that lets every local user read the data
+	// directory, so instance.json (the core's REST secret), profiles.yaml
+	// (subscription tokens) and settings.yaml (the WebDAV password) were
+	// readable by any other account on the machine. os.MkdirAll(dir, 0700)
+	// does not restrict this on Windows; the inherited DACL is what applies.
+	// Tighten it before the secret-bearing files are written.
+	if err := platform.HardenDataDirWithFiles(dir); err != nil {
+		a.writeLogFile(core.LogEntry{Type: "warning", Payload: "无法收紧数据目录权限: " + err.Error()})
+	}
 	a.settings, err = settings.NewStore(dir)
 	if err != nil {
 		msg := "设置文件无法读取，已使用默认设置: " + err.Error()

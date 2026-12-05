@@ -189,7 +189,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Chmod(tmp, perm); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// Chmod only clears the read-only bit on Windows; the inherited ACL of
+	// %APPDATA% still lets other local users read the token and the core secret.
+	_ = platform.HardenFile(path)
+	return nil
 }
 
 // instanceReply is what a later launch learns about the running instance.
@@ -316,5 +322,14 @@ func (a *App) updateInstanceCore(ep core.Endpoint) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(s.path, data, 0o600)
+	// Atomic like the startup write: a crash mid-write used to leave a
+	// half-written instance.json, which the next launch read as "no instance"
+	// and started a second core on the same ports.
+	if err := writeFileAtomic(s.path, data, 0o600); err != nil {
+		a.writeLogFile(coreEntry("warning", "写入 instance.json 失败: "+err.Error()))
+		return
+	}
+	if err := platform.HardenFile(s.path); err != nil {
+		a.writeLogFile(coreEntry("warning", err.Error()))
+	}
 }
