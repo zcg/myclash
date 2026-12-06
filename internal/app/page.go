@@ -654,6 +654,14 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 			if acrylic.Button(c, p, "重置数据", false).Clicked() {
 				a.resetData()
 			}
+			// Only when something is actually wrong: an earlier build could leave
+			// the tree unreadable to an unelevated run.
+			if a.dataDirRepairVisible() {
+				if acrylic.Button(c, p, "修复数据目录权限", false).Clicked() {
+					a.repairDataDirPermissions()
+				}
+				ui.Text(c, "当前进程无法完整读取数据目录（可能是旧版本设置的文件权限）。修复需要以管理员身份运行。").FontSize(a.fs(11)).TextColor(p.Danger)
+			}
 		})
 
 	case "about":
