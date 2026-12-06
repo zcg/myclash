@@ -175,7 +175,14 @@ func RemoveTunAdapter(names ...string) error {
 }
 
 func removeOwnDevices(names []string, label string) error {
-	devices, err := listWintunDevices()
+	// Always enumerate fresh. The cached list is up to a second old, and this runs
+	// immediately after the core closed the adapter: a stale snapshot that still
+	// lists the device as "not bound" makes the removal a silent no-op.
+	//
+	// (That is exactly what happened: Stop() reported success while the adapter
+	// was still registered.)
+	refreshWintunDevices()
+	devices, err := enumerateWintunDevices()
 	if err != nil {
 		// Never treat "cannot enumerate" as "nothing is there": that is how a
 		// live adapter gets deleted on a machine with a broken API.

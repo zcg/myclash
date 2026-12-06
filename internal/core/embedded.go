@@ -20,6 +20,8 @@ import (
 	"github.com/metacubex/mihomo/listener"
 	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/tunnel"
+
+	"myclash/internal/platform"
 )
 
 // Embedded hosts mihomo in the current process. Only one Embedded may run per
@@ -34,6 +36,10 @@ type Embedded struct {
 	// reading them back from the config is exact, while reusing the YAML would
 	// miss defaults and script overrides.
 	general *mihomoconfig.General
+	// tunDevice is the adapter name this configuration asks for. Stop removes the
+	// Wintun device it created: sing-tun's Close only closes the handle and
+	// leaves the PnP device registered.
+	tunDevice string
 }
 
 func NewEmbedded(home string, controllerPort int) (*Embedded, error) {
@@ -88,6 +94,7 @@ func (e *Embedded) Start(ctx context.Context, cfg []byte) error {
 		return fmt.Errorf("core: start: %w", err)
 	}
 	e.general = parsed.General
+	e.tunDevice = tunDeviceFromConfig(parsed)
 	e.started = true
 	return nil
 }
@@ -101,6 +108,41 @@ func (e *Embedded) Reload(ctx context.Context, cfg []byte) error {
 	return e.reloadLocked(cfg)
 }
 
+// tunDeviceFromConfig returns the adapter name the config asks for, or "" when
+// TUN is off.
+func tunDeviceFromConfig(parsed *mihomoconfig.Config) string {
+	if parsed == nil || parsed.General == nil {
+		return ""
+	}
+	tun := parsed.General.Tun
+	if !tun.Enable {
+		return ""
+	}
+	return tun.Device
+}
+
+// removeAdapter deletes the Wintun device that this run created.
+//
+// It is bounded and never fatal: the core has already shut down, and a device
+// that cannot be removed now is retried by the app's own cleanup on the next
+// start. Only the GUID derived from this exact device name is touched.
+func (e *Embedded) removeAdapter(device string) {
+	done := make(chan error, 1)
+	go func() {
+		done <- platform.RemoveTunAdapter(device)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			// The next start's cleanup retries; never fail Stop for this.
+			println("core: remove TUN adapter:", err.Error())
+		}
+	case <-time.After(3 * time.Second):
+		// Wintun driver teardown can hang if a packet is in flight. Leave it to
+		// the start-time cleanup rather than block shutdown.
+	}
+}
+
 func (e *Embedded) reloadLocked(cfg []byte) error {
 	parsed, err := executor.ParseWithBytes(cfg)
 	if err != nil {
@@ -108,6 +150,7 @@ func (e *Embedded) reloadLocked(cfg []byte) error {
 	}
 	executor.ApplyConfig(parsed, false)
 	e.general = parsed.General
+	e.tunDevice = tunDeviceFromConfig(parsed)
 	return nil
 }
 
@@ -155,7 +198,21 @@ func (e *Embedded) Stop(ctx context.Context) error {
 	// virtual NIC and TUN silently stopped working. Clearing it makes the next
 	// start build the adapter again.
 	listener.LastTunConf = LC.Tun{}
+
+	// Removing the adapter is the caller's job, not sing-tun's.
+	//
+	// NativeTun.Close only ends the session and closes the adapter HANDLE; the
+	// Wintun PnP device stays registered. Measured: after Stop the adapter was
+	// still listed by GetAdaptersAddresses with our GUID, so Windows kept a
+	// virtual NIC that nothing owned, and "关闭 TUN 会删除虚拟网卡" was false.
+	//
+	// Do it here, on this goroutine, before releasing the lock: a device that is
+	// still bound cannot be removed, and the handle is closed just above.
+	if e.tunDevice != "" {
+		e.removeAdapter(e.tunDevice)
+	}
 	e.general = nil
+	e.tunDevice = ""
 	e.started = false
 	return nil
 }
