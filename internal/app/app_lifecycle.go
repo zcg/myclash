@@ -161,20 +161,16 @@ func (a *App) ready() {
 		a.mu.Unlock()
 	}
 	a.loadTrafficHistory(dir)
-	// %APPDATA% inherits an ACE that lets every local user read the data
-	// directory, so instance.json (the core's REST secret), profiles.yaml
-	// (subscription tokens) and settings.yaml (the WebDAV password) were
-	// readable by any other account on the machine. os.MkdirAll(dir, 0700) does
-	// not restrict this on Windows; the inherited DACL is what applies.
+	// The data directory's ACL is deliberately left exactly as Windows created it.
 	//
-	// The ACL is only replaced when this process can actually do it (see
-	// HardenDataDirWithFiles): an unelevated process cannot rewrite the DACL of
-	// objects owned by Administrators, and trying used to leave the user's own
-	// files unreadable. A failure is logged, never fatal, and never changes the
-	// owner.
-	if err := platform.HardenDataDirWithFiles(dir); err != nil {
-		a.writeLogFile(core.LogEntry{Type: "warning", Payload: "无法收紧数据目录权限: " + err.Error()})
-	}
+	// An earlier version "hardened" it on every start by replacing the DACL with one
+	// naming the process token user. Under elevation the file owner is
+	// BUILTIN\Administrators, and the result was a DACL that granted nobody
+	// anything readable: core.log, the selected profile and the override script all
+	// came back with an empty ACL, the app could not read its own subscription, and
+	// the core failed to start. %APPDATA% is already a per-user directory, so the
+	// default ACL is not a real exposure and must not be rewritten.
+	// "修复数据目录权限" on the data page is the only manual repair.
 	a.settings, err = settings.NewStore(dir)
 	if err != nil {
 		msg := "设置文件无法读取，已使用默认设置: " + err.Error()

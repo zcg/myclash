@@ -3,80 +3,52 @@ package app
 import (
 	"errors"
 	"os"
-	"path/filepath"
-
-	"github.com/egoist/mygo"
 
 	"myclash/internal/platform"
 )
 
-// A build from earlier in this series could replace the data directory DACL with
-// one that named "the object's owner" instead of the user. When such a build ran
-// elevated, the objects ended up owned by Administrators and granted nothing to
-// the account: logs/, profiles/ and the files inside became unreadable to a normal
-// (unelevated) run of the app.
+// A build from earlier in this series rewrote the data directory's DACL on every
+// launch. Under elevation the owner is BUILTIN\Administrators, and the rewritten
+// DACL granted nobody anything readable: core.log, the selected profile and the
+// override script came back with an empty ACL and the app could not read its own
+// subscription.
 //
-// The fix is a one-time, explicit repair: it needs the administrator token (the
-// DACLs cannot be rewritten otherwise), and it only runs when the user asks for it.
+// The automatic rewrite is gone. This file is the manual repair, and it is the
+// safest possible operation: it does NOT write a custom DACL, it only asks Windows
+// to restore inheritance from %APPDATA%, which is a per-user directory that
+// already grants the right people the right access.
 
-// dataDirNeedsRepair reports whether the current process cannot read its own data
-// directory. That is the only symptom that matters.
+// dataDirNeedsRepair reports whether this process cannot read its own data
+// directory, or whether some object in it has no usable ACL.
 func (a *App) dataDirNeedsRepair() bool {
 	if a.dataDir == "" {
 		return false
 	}
-	_, err := os.ReadDir(a.dataDir)
-	return errors.Is(err, os.ErrPermission) || (err != nil && os.IsPermission(err))
+	if _, err := os.ReadDir(a.dataDir); err != nil {
+		if errors.Is(err, os.ErrPermission) || os.IsPermission(err) {
+			return true
+		}
+	}
+	return !platform.IsSecurePath(a.dataDir)
 }
 
-// repairDataDirPermissions rewrites the ACLs of the data directory tree so the
-// current user can read and write it again.
+// repairDataDirPermissions restores inherited permissions on the data tree.
 func (a *App) repairDataDirPermissions() {
 	if a.dataDir == "" {
 		return
 	}
 	if !platform.IsElevated() {
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:  a.win,
-			Type:    mygo.MessageWarning,
-			Title:   "需要管理员权限",
-			Message: "修复数据目录权限需要管理员权限。",
-			Detail:  "请关闭 myclash，右键「以管理员身份运行」后再点一次这个按钮。",
-			Buttons: []string{"知道了"},
-		})
-		_ = res
-		_ = err
+		a.setError(errors.New("修复数据目录权限需要管理员权限：请关闭 myclash，右键「以管理员身份运行」后再点一次"))
 		return
 	}
-	if err := platform.HardenDataDirWithFiles(a.dataDir); err != nil {
+	if err := platform.ResetDataDirACL(a.dataDir); err != nil {
 		a.setError(err)
 		return
 	}
-	// Older builds also hardened individual files (logs/core.log, profiles/*.yaml);
-	// a directory ACL alone does not fix those.
-	err := filepath.WalkDir(a.dataDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil // an unreadable entry is exactly what this is fixing
-		}
-		if d.IsDir() {
-			return nil
-		}
-		_ = platform.HardenFile(path)
-		return nil
-	})
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	a.setStatus("数据目录权限已修复")
+	a.setStatus("数据目录权限已恢复为系统默认")
 }
 
-// dataDirRepairVisible is true when the button should be shown at all.
+// dataDirRepairVisible shows the action only when something is actually wrong.
 func (a *App) dataDirRepairVisible() bool {
-	if a.dataDir == "" {
-		return false
-	}
-	// Showing it unconditionally is noise; show it when a read fails or when the
-	// directory exists but its ACL does not include this user.
-	return a.dataDirNeedsRepair() || !platform.IsSecurePath(a.dataDir)
+	return a.dataDir != "" && a.dataDirNeedsRepair()
 }

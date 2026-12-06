@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unsafe"
@@ -230,4 +231,28 @@ func describeDACL(path string) string {
 		return err.Error()
 	}
 	return strings.TrimSpace(sd.String())
+}
+
+// ResetDataDirACL restores inherited permissions on dir and everything under it.
+//
+// It is the repair for the damage an earlier build's DACL rewrite caused: instead
+// of computing a new ACL, it lets Windows apply the parent's ACL again, which for
+// %APPDATA% means SYSTEM, Administrators and the user. No owner is changed and no
+// custom ACE is written, so it cannot make the tree unreadable a second time.
+func ResetDataDirACL(dir string) error {
+	// UNPROTECTED_DACL_SECURITY_INFORMATION with a nil DACL means "inherit again".
+	return filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil // an unreadable entry is exactly what this is fixing
+		}
+		if err := windows.SetNamedSecurityInfo(
+			path,
+			windows.SE_FILE_OBJECT,
+			windows.DACL_SECURITY_INFORMATION|windows.UNPROTECTED_DACL_SECURITY_INFORMATION,
+			nil, nil, nil, nil,
+		); err != nil {
+			return fmt.Errorf("恢复默认权限 %s: %w", path, err)
+		}
+		return nil
+	})
 }

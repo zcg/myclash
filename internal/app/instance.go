@@ -192,9 +192,8 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	// Chmod only clears the read-only bit on Windows; the inherited ACL of
-	// %APPDATA% still lets other local users read the token and the core secret.
-	_ = platform.HardenFile(path)
+	// The ACL is left as Windows created it. Rewriting it per file is what broke
+	// this machine: see app_lifecycle.go.
 	return nil
 }
 
@@ -328,8 +327,5 @@ func (a *App) updateInstanceCore(ep core.Endpoint) {
 	if err := writeFileAtomic(s.path, data, 0o600); err != nil {
 		a.writeLogFile(coreEntry("warning", "写入 instance.json 失败: "+err.Error()))
 		return
-	}
-	if err := platform.HardenFile(s.path); err != nil {
-		a.writeLogFile(coreEntry("warning", err.Error()))
 	}
 }

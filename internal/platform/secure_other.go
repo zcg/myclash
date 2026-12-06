@@ -22,3 +22,6 @@ func IsSecurePath(path string) bool {
 	}
 	return st.Mode().Perm()&0o077 == 0
 }
+
+// ResetDataDirACL is a no-op outside Windows.
+func ResetDataDirACL(string) error { return nil }

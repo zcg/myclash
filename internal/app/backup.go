@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
-
-	"myclash/internal/platform"
 )
 
 func (a *App) backupData() {
@@ -273,9 +271,6 @@ func unzipInto(src, dst string) error {
 		}
 		if n > int64(f.UncompressedSize64) {
 			return fmt.Errorf("备份文件 %q 大小与声明不符", f.Name)
-		}
-		if path == filepath.Join(dst, "settings.yaml") || path == filepath.Join(dst, "profiles.yaml") {
-			_ = platform.HardenFile(path)
 		}
 	}
 	return nil
