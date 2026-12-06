@@ -151,11 +151,11 @@ mygo dev
 
 支持两种触发方式：
 
-1. **打 Tag**：Tag 必须与 `mygo.json` 的版本一致，例如版本是 `0.13.1`：
+1. **打 Tag**：Tag 必须与 `mygo.json` 的版本一致，例如版本是 `0.14.0`：
 
    ```bash
-   git tag v0.13.1
-   git push origin v0.13.1
+   git tag v0.14.0
+   git push origin v0.14.0
    ```
 
 2. **修改版本号**：只修改 `mygo.json` 的 `version` 并推送到 `main`，CI 会检测到
