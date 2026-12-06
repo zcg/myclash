@@ -555,7 +555,16 @@ func (a *App) finishShutdown() {
 	}
 	a.systemProxy = false
 	// The core is gone by now; the adapter it created must not outlive it.
-	a.cleanupTunAdapterBounded(adapterCleanupBudget)
+	//
+	// On the normal quit path this runs on a worker: removal shells out to
+	// PowerShell and can take seconds, and finishShutdown also runs from
+	// OnWillQuit on the UI thread. superviseAdapterCleanup arms the watchdog
+	// first, so a wedged PowerShell cannot keep the process alive either.
+	if a.forceQuit.Load() && a.quitting.Load() {
+		a.superviseAdapterCleanup()
+		return
+	}
+	a.cleanupTunAdapterAsync("退出")
 }
 
 // adapterCleanupBudget bounds the adapter removal on the quit path. A clean
@@ -563,9 +572,11 @@ func (a *App) finishShutdown() {
 // process alive. The watchdog in beginSupervisedQuit is the final backstop.
 const adapterCleanupBudget = 6 * time.Second
 
-// cleanupTunAdapterBounded runs cleanupTunAdapter with a deadline and records
-// why it did not finish, so a left-over adapter is diagnosable from the log.
-func (a *App) cleanupTunAdapterBounded(budget time.Duration) {
+// superviseAdapterCleanup removes the adapter on a worker while the quit path
+// keeps moving. The countdown is armed BEFORE the worker starts, so a helper
+// process that never returns cannot delay the exit; the quit watchdog remains the
+// final backstop.
+func (a *App) superviseAdapterCleanup() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -573,8 +584,8 @@ func (a *App) cleanupTunAdapterBounded(budget time.Duration) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(budget):
-		a.writeLogFile(coreEntry("warning", fmt.Sprintf("清理 TUN 网卡超时（%s），残留设备将在下次启动时清理", budget)))
+	case <-time.After(adapterCleanupBudget):
+		a.writeLogFile(coreEntry("warning", fmt.Sprintf("清理 TUN 网卡超时（%s），残留设备将在下次启动时清理", adapterCleanupBudget)))
 	}
 }
 

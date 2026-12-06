@@ -173,6 +173,9 @@ func TestExplainTUNFailureQuotesCoreError(t *testing.T) {
 	a.state.AppendLog(core.LogEntry{Type: "error",
 		Payload: "Start TUN listening error: create adapter: Cannot create a file when that file already exists."})
 
+	// The UI path classifies the newest core error; explainTUNFailure alone does
+	// not scan logs (it runs on every frame and must stay cheap).
+	a.setTUNFailure(a.lastTUNLogError())
 	got := a.explainTUNFailure()
 	if !strings.Contains(got, "Start TUN listening error") {
 		t.Fatalf("explainTUNFailure did not quote the core error: %q", got)

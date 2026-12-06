@@ -78,6 +78,11 @@ type App struct {
 	// hotkeyFailures lists shortcuts another program already owns, so the
 	// settings page can say which ones are not in effect.
 	hotkeyFailures []string
+	// tunFailure / tunFailureKind hold the classified reason the last TUN
+	// creation failed, so the UI can show an actionable sentence instead of
+	// "内核在运行，但没有找到 TUN 网卡".
+	tunFailure     string
+	tunFailureKind tunFailureKind
 	restartPending bool
 	elevating      bool
 	instance       *instanceServer
@@ -128,8 +133,11 @@ type App struct {
 	closeTray        bool
 	askOnClose       bool
 	forceQuit        atomic.Bool
-	logFile          *os.File
-	logMu            sync.Mutex
+	// quitting is set once the quit sequence has started, so finishShutdown can
+	// tell a real quit (supervised cleanup) from a restart preparation.
+	quitting atomic.Bool
+	logFile  *os.File
+	logMu    sync.Mutex
 	// logBytes tracks how much this process has written since the file was
 	// opened or last cleared, so the size cap can be enforced without an
 	// os.Stat syscall on every single log line.

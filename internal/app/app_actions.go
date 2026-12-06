@@ -251,7 +251,7 @@ func (a *App) toggleTUN() {
 		a.mu.Unlock()
 		// TUN off: the adapter is our resource and must disappear now, not
 		// after the next crash is cleaned up by hand.
-		a.cleanupTunAdapter("关闭 TUN")
+		a.cleanupTunAdapterAsync("关闭 TUN")
 		if a.coreReady() {
 			a.restartCore()
 		}

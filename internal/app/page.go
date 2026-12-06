@@ -60,7 +60,7 @@ func (a *App) pageOverview(c *ui.Context, p acrylic.Palette) {
 		if acrylic.Checkbox(c, p, &tunOn, "TUN").Changed() {
 			a.tunEnable = tunOn
 			if !tunOn {
-				a.cleanupTunAdapter("关闭 TUN")
+				a.cleanupTunAdapterAsync("关闭 TUN")
 				a.saveTUN()
 				if a.coreReady() {
 					a.restartCore()

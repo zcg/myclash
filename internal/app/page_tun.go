@@ -34,7 +34,7 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 			if !tunOn && a.tunEnable {
 				a.tunEnable = false
 				a.saveTUN()
-				a.cleanupTunAdapter("关闭 TUN")
+				a.cleanupTunAdapterAsync("关闭 TUN")
 			} else {
 				a.tunEnable = true
 				a.toggleTUN()
@@ -88,17 +88,19 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, "诊断").Bold()
 		a.tunDiagRow(c, p, "权限", elevationText())
 		a.tunDiagRow(c, p, "协议栈", tunStacks[clampIdx(a.tunStackIdx, len(tunStacks))])
+		kind, failure := a.tunFailureSnapshot()
 		switch {
 		case !a.tunEnable:
 			a.tunDiagRow(c, p, "TUN", "未开启")
 		case !platform.IsElevated():
-			a.tunDiagRow(c, p, "TUN", "待管理员授权")
+			a.tunDiagRow(c, p, "TUN", "未生效（进程无管理员权限）")
 		case a.state.View().Started && a.tunAdapterSnapshot().Found:
 			a.tunDiagRow(c, p, "TUN", "已生效（虚拟网卡在运行）")
+		case a.state.View().Started && kind != tunFailureNone:
+			a.tunDiagRow(c, p, "TUN", "创建失败（"+tunFailureShort(kind)+"）")
 		case a.state.View().Started:
-			// The core is up but no adapter: do not claim TUN works. This is the
-			// state that used to read "已注入内核" while traffic actually went via
-			// the system proxy.
+			// The core is up but no adapter and no reported cause: still do not
+			// claim TUN works.
 			a.tunDiagRow(c, p, "TUN", "未生效（没有虚拟网卡）")
 		default:
 			a.tunDiagRow(c, p, "TUN", "已开启，等内核启动")
@@ -118,7 +120,9 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 			ui.Text(c, "当前进程没有管理员权限，TUN 无法创建虚拟网卡。请关闭 myclash，右键「以管理员身份运行」后重新开启 TUN。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 		}
 		if probe := a.tunAdapterSnapshot(); a.tunActive() && a.state.View().Started && probe.Checked && !probe.Found {
-			ui.Text(c, "内核在运行，但没有找到 TUN 网卡。"+a.explainTUNFailure()).FontSize(a.fs(11)).TextColor(p.Danger)
+			// The classified cause is already a full sentence; without one,
+			// explainTUNFailure states what is known and where to look.
+			ui.Text(c, failure).FontSize(a.fs(11)).TextColor(p.Danger)
 		}
 		if a.scriptOverridesTun() {
 			ui.Text(c, "覆写脚本里设置了 tun 段，脚本优先：这里的开关和网卡名会被脚本覆盖。想去掉脚本的影响，请从脚本中删除对 tun 的赋值。").FontSize(a.fs(11)).TextColor(p.InkMuted)

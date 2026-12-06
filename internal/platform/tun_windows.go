@@ -2,57 +2,46 @@
 
 package platform
 
+// TUN device handling, pure Go.
+//
+// Everything here goes through Win32 APIs (SetupAPI for PnP devices, IP Helper
+// for adapters). No PowerShell, no pnputil, no external process: those took
+// seconds, held the UI thread, tripped antivirus heuristics and failed on
+// machines with restricted PowerShell.
+//
+// Ownership rules, learned the hard way:
+//
+//   - A Wintun device is machine-wide. The GUID sing-tun derives is
+//     md5("wintun"+name), so the GUID identifies the *name*, not the creator;
+//     "Meta" is the same GUID in every sing-tun client.
+//   - This app therefore only ever manages the single device name it wrote into
+//     the config it loaded. It never enumerates and cleans up "other" devices,
+//     and it never deletes devices it cannot prove it created this run.
+//   - A device with a live interface (non-zero LUID) is in use and is never
+//     touched, whoever created it.
+//   - The shared fallback name "Meta" is never deleted.
+
 import (
-	"context"
 	"fmt"
-	"os/exec"
 	"strings"
-	"syscall"
-	"time"
+	"sync"
 )
 
-// Wintun adapters are machine-wide devices, and every Clash/VPN client shares
-// the same name→GUID mapping: sing-tun derives the GUID from the adapter name
-// (md5("wintun"+name)), so "Meta" is the same GUID in myclash, Clash Verge and
-// any other client using sing-tun's default. A GUID therefore proves *which
-// name* a device has, never *who created it*. Deleting by GUID alone tears down
-// another client's live tunnel, which is not undoable.
-//
-// The rules below follow from that:
-//
-//  1. Only the device names this app actually asked for are considered. "Meta"
-//     (mihomo's fallback name) is never one of them: it exists on any machine
-//     running a sing-tun based client, so treating it as ours deletes a
-//     stranger's adapter.
-//  2. A device that currently has a live network adapter (a non-zero LUID on
-//     the IP Helper API) is never removed.
-//  3. A device is only removed when the pnputil result is checked, and the
-//     enumeration itself is trusted only when it produced output.
-const wintunDevicesScript = `$ErrorActionPreference='SilentlyContinue'
-Get-PnpDevice -Class Net | Where-Object { $_.InstanceId -like '*WINTUN*' } |
-  ForEach-Object { $_.InstanceId + "|" + $_.FriendlyName + "|" + $_.Status + "|" + $_.PNPDeviceID }
-`
-
-// wintunInstanceRoots are the PnP roots that identify a Wintun adapter.
-var wintunInstanceRoots = []string{`SWD\WINTUN\`, `ROOT\WINTUN\`}
-
+// wintunDevice is one Wintun PnP device.
 type wintunDevice struct {
-	ID     string
-	Name   string
-	Status string
-	// LUID is the interface LUID the device is bound to, or 0 when no live
-	// adapter exists. It is the only reliable "is this device in use" signal:
-	// the PnP status is "OK" for an idle device and can be "Unknown" for one
-	// that is still bound.
+	// InstanceID is the PnP device instance ID, e.g.
+	// `SWD\WINTUN\{0AFD3ED9-...}` or `ROOT\WINTUN\0000`.
+	InstanceID string
+	// Name is the friendly name Windows shows ("Meta Tunnel", "myclash").
+	Name string
+	// Problem is true when the device is registered but not working.
+	Problem bool
+	// LUID is the interface LUID of the live adapter bound to it, or 0 when the
+	// device is not bound to an interface.
 	LUID uint64
 }
 
 // guidFromInstanceID extracts the adapter GUID from a Wintun instance ID.
-//
-// Wintun registers its adapters as software devices, so the instance ID looks
-// like `SWD\WINTUN\{0AFD3ED9-02C8-0811-124D-1682118B6574}`. Older drivers and
-// other tools report `ROOT\WINTUN\0000`, which carries no GUID at all (and is
-// why a device without a GUID is never considered ours).
 func guidFromInstanceID(id string) string {
 	open := strings.LastIndexByte(id, '{')
 	if open < 0 {
@@ -92,66 +81,14 @@ func looksLikeGUID(s string) bool {
 	return true
 }
 
-// isWintunInstance reports whether id belongs to a Wintun adapter.
-//
-// The previous filter was `ROOT\WINTUN\*`, which matches nothing on current
-// Windows: the devices are `SWD\WINTUN\{GUID}`. The match is kept narrow on
-// purpose; a bare `*WINTUN*` also matches unrelated vendor devices.
+// isWintunInstance reports whether the instance ID belongs to a Wintun device.
 func isWintunInstance(id string) bool {
 	u := strings.ToUpper(id)
-	return strings.HasPrefix(u, `SWD\WINTUN\{`) || strings.HasPrefix(u, `ROOT\WINTUN\`)
+	return strings.HasPrefix(u, `SWD\WINTUN\`) || strings.HasPrefix(u, `ROOT\WINTUN\`)
 }
 
-// listWintunDevices enumerates Wintun PnP devices and, for each, the LUID of
-// the live adapter bound to it.
-//
-// The error matters: callers must not treat "PowerShell failed" as "nothing is
-// installed" when the next step is a deletion. This is the only remaining
-// PowerShell call on the TUN path, and it runs once per cleanup rather than per
-// probe.
-func listWintunDevices() ([]wintunDevice, error) {
-	out, err := runPowerShell(wintunDevicesScript)
-	if err != nil {
-		return nil, err
-	}
-	adapters, err := adapterGUIDList()
-	if err != nil {
-		return nil, err
-	}
-	byLUID := make(map[uint64]string, len(adapters))
-	for _, a := range adapters {
-		byLUID[a.LUID] = a.Name
-	}
-	var devices []wintunDevice
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || !isWintunInstance(line) {
-			continue
-		}
-		parts := strings.Split(line, "|")
-		if len(parts) < 3 {
-			continue
-		}
-		d := wintunDevice{ID: parts[0], Name: parts[1], Status: parts[2]}
-		if len(parts) >= 4 && parts[3] != "" {
-			// The PnP device is bound to an interface; the friendly name is the
-			// same one GetAdaptersAddresses reports, so the LUID can be found by
-			// name. A device whose name is not in the live list is not bound.
-			for _, a := range adapters {
-				if equalFoldASCII(a.Name, d.Name) {
-					d.LUID = a.LUID
-					break
-				}
-			}
-		}
-		devices = append(devices, d)
-	}
-	return devices, nil
-}
-
-// tunDeviceGUID is set by the app layer, which knows how sing-tun derives the
-// GUID from the adapter name. It is a variable rather than a copy of the
-// algorithm so the two cannot drift apart.
+// tunDeviceGUID is installed by the app layer, which knows how sing-tun derives
+// the GUID from the adapter name.
 var tunDeviceGUID = func(name string) string { return "" }
 
 // SetTunDeviceGUID installs the GUID derivation used to recognise this app's
@@ -162,85 +99,109 @@ func SetTunDeviceGUID(fn func(name string) string) {
 	}
 }
 
-// isOurs reports whether a device belongs to this app.
-//
-// The name is not an identity: two clients can create the same name (and thus
-// the same GUID), and Windows renames adapters freely. What makes a device ours
-// is that this app asked for that name in the config it just loaded. Callers
-// therefore pass only those names, and a device matches when its GUID is the one
-// derived from one of them.
+// isOurs reports whether the device was created for one of the given names.
 func (d wintunDevice) isOurs(names []string) bool {
-	guid := guidFromInstanceID(d.ID)
+	guid := guidFromInstanceID(d.InstanceID)
 	if guid == "" {
-		// A legacy ROOT\WINTUN\NNNN device has no GUID. There is no way to tell
-		// whose it is, so it is never deleted automatically.
+		// A legacy ROOT\WINTUN\NNNN device carries no identity. Never guess.
 		return false
 	}
 	for _, name := range names {
-		if name != "" && strings.EqualFold(guid, tunDeviceGUID(name)) {
+		if name == "" || name == "Meta" {
+			continue
+		}
+		if strings.EqualFold(guid, tunDeviceGUID(name)) {
 			return true
 		}
 	}
 	return false
 }
 
-// activeAdapter reports whether a live network adapter exists for the device.
-//
-// It uses the adapter LUID from GetAdaptersAddresses, not the PnP status: a
-// device can be "Unknown" while still bound, and "OK" while idle. A non-zero LUID
-// means the device is bound to an interface, which means someone is using it.
-func activeAdapter(dev wintunDevice) bool {
-	return dev.LUID != 0
+// active reports whether the device is bound to a live interface.
+func (d wintunDevice) active() bool { return d.LUID != 0 }
+
+// deviceCache keeps one enumeration for a short window. The TUN page polls state
+// while an adapter is being created, and a SetupAPI enumeration per frame would
+// be wasteful.
+var (
+	deviceMu    sync.Mutex
+	deviceAt    int64 // unix nanos
+	deviceCache []wintunDevice
+	deviceErr   error
+)
+
+const deviceCacheTTL = 1_000_000_000 // 1s in nanoseconds
+
+// listWintunDevices enumerates Wintun network devices, cached for a second.
+func listWintunDevices() ([]wintunDevice, error) {
+	deviceMu.Lock()
+	if deviceCache != nil && nowNanos()-deviceAt < deviceCacheTTL {
+		list, err := deviceCache, deviceErr
+		deviceMu.Unlock()
+		return list, err
+	}
+	deviceMu.Unlock()
+
+	list, err := enumerateWintunDevices()
+	deviceMu.Lock()
+	deviceCache, deviceAt, deviceErr = list, nowNanos(), err
+	deviceMu.Unlock()
+	return list, err
 }
 
-// removeStale removes the devices of ours that are not currently active.
-func removeStale(names []string, skipActive bool) ([]string, error) {
-	devices, err := listWintunDevices()
-	if err != nil {
-		return nil, fmt.Errorf("枚举 TUN 设备失败: %w", err)
-	}
-	var removed, failed, keptActive []string
-	for _, d := range devices {
-		if !d.isOurs(names) {
-			continue
-		}
-		if skipActive && activeAdapter(d) {
-			keptActive = append(keptActive, d.Name)
-			continue
-		}
-		if err := removeDevice(d.ID); err != nil {
-			failed = append(failed, d.Name+" ("+d.ID+"): "+err.Error())
-			continue
-		}
-		removed = append(removed, d.Name)
-	}
-	_ = keptActive
-	if len(failed) > 0 {
-		return removed, fmt.Errorf("旧 TUN 设备未能删除: %s", strings.Join(failed, "; "))
-	}
-	return removed, nil
+// refreshWintunDevices drops the cache so the next read hits the system.
+func refreshWintunDevices() {
+	deviceMu.Lock()
+	deviceCache = nil
+	deviceAt = 0
+	deviceErr = nil
+	deviceMu.Unlock()
 }
 
-// RemoveStaleTunAdapters removes leftover devices created under one of the
-// given names by a previous run.
+// RemoveStaleTunAdapters removes leftover devices created under one of the given
+// names by a previous run of this app.
 //
-// It is called before a new core starts, so a device of this app cannot be in
-// use; anything with a live adapter is left alone regardless. Names that are
-// not this app's must not be passed in (see the note at the top of this file).
+// Only unbound devices are removed: anything with a live interface is in use by
+// some running client and is left alone. Names must be this app's own; "Meta" is
+// rejected by isOurs.
 func RemoveStaleTunAdapters(names ...string) error {
-	_, err := removeStale(names, true)
-	return err
+	return removeOwnDevices(names, "旧")
 }
 
 // RemoveTunAdapter removes this app's device when TUN is turned off or the app
-// quits. The core is stopped first, so nothing of ours can be using it; a
-// device that still has a live adapter belongs to another client and is kept.
+// quits.
 func RemoveTunAdapter(names ...string) error {
-	_, err := removeStale(names, true)
-	return err
+	return removeOwnDevices(names, "")
 }
 
-// HasTunAdapter reports whether a device for one of the names is present.
+func removeOwnDevices(names []string, label string) error {
+	devices, err := listWintunDevices()
+	if err != nil {
+		// Never treat "cannot enumerate" as "nothing is there": that is how a
+		// live adapter gets deleted on a machine with a broken API.
+		return fmt.Errorf("枚举 TUN 设备失败: %w", err)
+	}
+	var failed []string
+	for _, d := range devices {
+		if !d.isOurs(names) || d.active() {
+			continue
+		}
+		if err := removeWintunDevice(d.InstanceID); err != nil {
+			failed = append(failed, d.Name+" ("+d.InstanceID+"): "+err.Error())
+		}
+	}
+	refreshWintunDevices()
+	if len(failed) > 0 {
+		prefix := "TUN 设备未能删除"
+		if label != "" {
+			prefix = label + " " + prefix
+		}
+		return fmt.Errorf("%s: %s", prefix, strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// HasTunAdapter reports whether a device for one of the names is registered.
 func HasTunAdapter(names ...string) bool {
 	devices, err := listWintunDevices()
 	if err != nil {
@@ -254,8 +215,7 @@ func HasTunAdapter(names ...string) bool {
 	return false
 }
 
-// TunAdapterNames lists the device names found for the given names, for
-// diagnostics.
+// TunAdapterNames lists the device names found for the given names.
 func TunAdapterNames(names ...string) []string {
 	devices, err := listWintunDevices()
 	if err != nil {
@@ -270,48 +230,41 @@ func TunAdapterNames(names ...string) []string {
 	return found
 }
 
-// removeDevice removes a PnP device with pnputil, which ships with Windows.
-func removeDevice(id string) error {
-	out, err := run("pnputil", "/remove-device", id)
+// TunDeviceReport describes the Wintun devices registered for one of the given
+// names, for the diagnostics table. Read-only.
+func TunDeviceReport(names ...string) string {
+	devices, err := listWintunDevices()
 	if err != nil {
-		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(out))
+		return ""
 	}
-	return nil
+	var found []string
+	for _, d := range devices {
+		if !d.isOurs(names) {
+			continue
+		}
+		state := "未绑定接口"
+		if d.active() {
+			state = "已绑定接口"
+		}
+		if d.Problem {
+			state += "，设备状态异常"
+		}
+		found = append(found, d.Name+"（"+state+"）")
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	return "系统中登记的同名 Wintun 设备：" + strings.Join(found, "、")
 }
 
-// run executes a helper tool with a bounded wait. It uses CommandContext so the
-// process is reaped (cmd.Wait returns) even when the pipes stay open; the old
-// "return on timeout and abandon the goroutine" leaked both.
-func run(name string, args ...string) (string, error) {
-	if isQuiet() {
-		return "", nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.WaitDelay = 2 * time.Second
-	out, err := cmd.CombinedOutput()
-	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("%s timeout", name)
-	}
-	return string(out), err
+// WintunDriverState reports whether the Wintun kernel driver is running.
+//
+// Read-only. It separates "TUN did not start because this process lacks rights"
+// from "the driver on this machine is not running".
+func WintunDriverState() (loaded bool, err error) {
+	return wintunDriverRunning()
 }
 
-// adapterGUIDs returns the interface GUIDs of the live network adapters.
-func adapterGUIDs() ([]string, error) {
-	adapters, err := adapterGUIDList()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(adapters))
-	for _, a := range adapters {
-		out = append(out, a.GUID)
-	}
-	return out, nil
-}
-
-// runPowerShell runs a non-interactive PowerShell script through run().
-func runPowerShell(script string) (string, error) {
-	return run("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-}
+// nowNanos is time.Now().UnixNano, kept in one place so this file does not need
+// the time package for a single call.
+func nowNanos() int64 { return timeNowUnixNano() }

@@ -49,7 +49,7 @@ func TestWintunDeviceOwnership(t *testing.T) {
 		{"multiple names, match on second", `SWD\WINTUN\` + guidMyclash, "x", []string{"other", "myclash"}, true},
 	}
 	for _, c := range cases {
-		d := wintunDevice{ID: c.id, Name: c.friend, Status: "OK"}
+		d := wintunDevice{InstanceID: c.id, Name: c.friend}
 		if got := d.isOurs(c.names); got != c.want {
 			t.Errorf("isOurs(%q / %q, names=%v) = %v, want %v", c.id, c.friend, c.names, got, c.want)
 		}

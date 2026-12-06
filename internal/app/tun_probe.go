@@ -351,14 +351,27 @@ func (a *App) verifyTUNAdapter(gen int, device string) {
 	if info.Found {
 		a.tunAdapterPresent = true
 		a.rememberTUNAdapterName(info.Name)
+		// The adapter exists, so any earlier failure is stale.
+		a.clearTUNFailure()
+		a.mu.Lock()
+		if a.errMsg != "" && (a.tunFailureKind == tunFailureNone) {
+			// Do not wipe unrelated errors, only a previous TUN sentence.
+		}
+		a.mu.Unlock()
 		a.invalidate()
 		return
 	}
 
+	// Classify the core's own message first: it is the only reliable evidence.
+	if raw := a.lastTUNLogError(); raw != "" {
+		a.setTUNFailure(raw)
+	} else if a.tunRequested() && platform.IsElevated() {
+		a.setTUNFailure("Start TUN listening error: adapter not created (no error was logged)")
+	}
 	a.mu.Lock()
-	a.errMsg = "没有找到 TUN 网卡：" + a.explainTUNFailure()
+	a.errMsg = a.explainTUNFailure()
 	a.mu.Unlock()
-	a.setStatus("TUN 可能未生效，请查看诊断")
+	a.setStatus("TUN 未生效：" + a.explainTUNFailure())
 	a.invalidate()
 }
 
@@ -417,17 +430,17 @@ func (a *App) coreTUNDevice() string {
 
 // explainTUNFailure turns "no adapter" into something the user can act on.
 //
-// The core's own error (for example "Start TUN listening error: ...") is the
-// only reliable evidence, so it is quoted when present. The alternatives below
-// cover the cases where mihomo failed before it could log anything.
+// Order matters: the classified failure recorded when the core reported it is the
+// only real evidence. Only when nothing was recorded does it fall back to the
+// permission hint and, last, to the generic sentence.
 func (a *App) explainTUNFailure() string {
-	if reason := a.lastTUNLogError(); reason != "" {
-		return reason
+	if _, msg := a.tunFailureSnapshot(); msg != "" {
+		return msg
 	}
 	if !platform.IsElevated() {
-		return "当前进程没有管理员权限，请关闭 myclash 后右键「以管理员身份运行」"
+		return "当前进程没有管理员权限，TUN 无法创建虚拟网卡。请关闭 myclash 后右键「以管理员身份运行」。"
 	}
-	return "请检查日志中的 TUN 报错（常见原因：另一个 Clash 客户端占用同名网卡，或创建网卡被拒绝）"
+	return "内核已启动但 TUN 网卡没有出现。请查看日志中的「Start TUN listening error」一行，那里有 mihomo 的原始原因。"
 }
 
 // lastTUNLogError returns the newest TUN-related error mihomo logged, if any.
@@ -449,7 +462,8 @@ func (a *App) lastTUNLogError() string {
 		if strings.Contains(payload, "start tun listening error") ||
 			strings.Contains(payload, "create adapter") ||
 			strings.Contains(payload, "open existing adapter") ||
-			strings.Contains(payload, "set ipv4 address") {
+			strings.Contains(payload, "set ipv4 address") ||
+			strings.Contains(payload, "configure tun interface") {
 			return e.Payload
 		}
 	}

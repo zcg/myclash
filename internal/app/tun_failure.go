@@ -1,0 +1,124 @@
+package app
+
+import (
+	"strings"
+
+	"myclash/internal/platform"
+)
+
+// TUN failure classification.
+//
+// mihomo reports an adapter failure only through its log: listener.ReCreateTun
+// logs "Start TUN listening error: <cause>" and sets tunConf.Enable = false, so
+// hub.Parse still returns success and the app sees a healthy core with no
+// adapter. The UI could only say "内核在运行，但没有找到 TUN 网卡", which tells the
+// user nothing and looks like a bug even when the cause is a plain permission
+// problem.
+
+type tunFailureKind int
+
+const (
+	// tunFailureNone: no TUN error has been observed.
+	tunFailureNone tunFailureKind = iota
+	// tunFailureDenied: the process lacks the rights to create/configure the
+	// adapter (not elevated, or an adapter owned by another process).
+	tunFailureDenied
+	// tunFailureMissing: the Wintun driver or DLL could not be loaded.
+	tunFailureMissing
+	// tunFailureAddress: the adapter exists but assigning the address failed
+	// ("set ipv4 address: The object already exists"), usually a leftover.
+	tunFailureAddress
+	// tunFailureConflict: another client holds the same device.
+	tunFailureConflict
+	// tunFailureOther: an unclassified TUN error.
+	tunFailureOther
+)
+
+// classifyTUNFailure maps the raw mihomo message to a kind plus a user-facing
+// sentence with an action.
+func classifyTUNFailure(raw string) (tunFailureKind, string) {
+	msg := strings.ToLower(raw)
+	switch {
+	case strings.Contains(msg, "access is denied") || strings.Contains(msg, "requested operation requires elevation"):
+		return tunFailureDenied, "创建虚拟网卡被系统拒绝（Access is denied）。这通常意味着当前进程没有管理员权限，" +
+			"或同名网卡正被另一个代理客户端占用。请确认以管理员身份运行，并关闭其它 Clash/VPN 客户端后重试。"
+	case strings.Contains(msg, "wintun") && (strings.Contains(msg, "unable to load") || strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "specified module could not be found")):
+		return tunFailureMissing, "Wintun 驱动加载失败。安装包可能不完整，或系统禁止加载该驱动；请重新安装 myclash，并检查杀毒软件是否拦截了驱动加载。"
+	case strings.Contains(msg, "set ipv4 address") || strings.Contains(msg, "the object already exists") ||
+		strings.Contains(msg, "already exists"):
+		return tunFailureAddress, "网卡地址设置失败：上一次运行留下了同名设备。myclash 会在下次启动时清理；如仍失败，请重启电脑或手动删除「网络连接」里的 myclash 网卡。"
+	case strings.Contains(msg, "open existing adapter"):
+		return tunFailureConflict, "同名虚拟网卡正被其它程序占用（多为另一个 Clash/VPN 客户端）。请关闭它，或在 TUN 页把网卡名改成别的名字。"
+	}
+	return tunFailureOther, "TUN 创建失败：" + raw
+}
+
+// tunRequested reports whether this run actually asked the core for a TUN.
+func (a *App) tunRequested() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tunEnable && a.phase != coreStopped
+}
+
+// setTUNFailure records a classified TUN failure for the UI and the log.
+//
+// The user-facing sentence is the classification, but the raw mihomo text is
+// appended in parentheses: it is what the log says, and it is what a bug report
+// needs. Losing it sent people hunting for a cause that had already been logged.
+func (a *App) setTUNFailure(raw string) {
+	kind, text := classifyTUNFailure(raw)
+	// When the process is elevated, "Access is denied" cannot be a rights
+	// problem: say what else is known (the driver state, registered devices)
+	// instead of sending the user to check a permission they already have.
+	if kind == tunFailureDenied && platform.IsElevated() {
+		if loaded, _ := platform.WintunDriverState(); !loaded {
+			text += "（Wintun 驱动当前未运行，可能被安全软件拦截。）"
+		}
+		if report := platform.TunDeviceReport(a.tunCleanupNames()...); report != "" {
+			text += report + "。"
+		}
+	}
+	if kind != tunFailureOther {
+		text += "（原始报错：" + raw + "）"
+	}
+	a.mu.Lock()
+	a.tunFailure = text
+	a.tunFailureKind = kind
+	a.mu.Unlock()
+	// The error bar and the TUN page both read this; keep the raw text in the log
+	// so the exact mihomo message is not lost.
+	a.writeLogFile(coreEntry("error", "TUN 创建失败: "+raw))
+}
+
+// clearTUNFailure forgets a previous failure once an adapter really exists.
+func (a *App) clearTUNFailure() {
+	a.mu.Lock()
+	a.tunFailure = ""
+	a.tunFailureKind = tunFailureNone
+	a.mu.Unlock()
+}
+
+// tunFailureSnapshot returns the stored failure for the UI.
+func (a *App) tunFailureSnapshot() (tunFailureKind, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.tunFailureKind, a.tunFailure
+}
+
+// tunFailureShort is the one-line form used in the diagnostics table.
+func tunFailureShort(kind tunFailureKind) string {
+	switch kind {
+	case tunFailureDenied:
+		return "权限被拒绝"
+	case tunFailureMissing:
+		return "驱动加载失败"
+	case tunFailureAddress:
+		return "地址设置失败"
+	case tunFailureConflict:
+		return "网卡被占用"
+	case tunFailureOther:
+		return "见日志"
+	}
+	return "未知原因"
+}
