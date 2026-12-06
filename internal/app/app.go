@@ -243,6 +243,7 @@ type App struct {
 	tunAdapter        tunAdapterInfo
 	tunAdapterPresent bool
 	tunAdapterGen     int
+	tunDevicesCache   *tunDeviceList
 	// tunLiveDevice is the adapter name this run actually created, which can
 	// differ from tunDevice when an override script replaces the tun block.
 	// Cleanup must target this name, or the real adapter is left behind and the

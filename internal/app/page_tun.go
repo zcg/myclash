@@ -124,6 +124,7 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 			// explainTUNFailure states what is known and where to look.
 			ui.Text(c, failure).FontSize(a.fs(11)).TextColor(p.Danger)
 		}
+		a.tunDeviceSection(c, p)
 		if a.scriptOverridesTun() {
 			ui.Text(c, "覆写脚本里设置了 tun 段，脚本优先：这里的开关和网卡名会被脚本覆盖。想去掉脚本的影响，请从脚本中删除对 tun 的赋值。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 		}

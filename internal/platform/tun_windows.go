@@ -242,12 +242,15 @@ func TunDeviceReport(names ...string) string {
 		if !d.isOurs(names) {
 			continue
 		}
+		// Do NOT call a device "broken" for having a problem code. A Wintun
+		// device node is Unknown in Device Manager whenever the driver is not
+		// loaded, which is the normal resting state: the driver starts on demand
+		// when an adapter is created. TUN has been observed working on this
+		// machine with every device reporting problem=true and the wintun service
+		// stopped. Only "is it bound right now" is meaningful here.
 		state := "未绑定接口"
 		if d.active() {
 			state = "已绑定接口"
-		}
-		if d.Problem {
-			state += "，设备状态异常"
 		}
 		found = append(found, d.Name+"（"+state+"）")
 	}
@@ -268,3 +271,66 @@ func WintunDriverState() (loaded bool, err error) {
 // nowNanos is time.Now().UnixNano, kept in one place so this file does not need
 // the time package for a single call.
 func nowNanos() int64 { return timeNowUnixNano() }
+
+// TunDevice describes one Wintun device for the diagnostics page.
+type TunDevice struct {
+	// Name is the friendly name Windows shows.
+	Name string
+	// InstanceID is the PnP instance ID; it is the only stable handle.
+	InstanceID string
+	// GUID is the adapter GUID derived by the driver, without braces' casing.
+	GUID string
+	// Bound is true when a live interface uses the device right now.
+	Bound bool
+	// Problem is true when the device is registered but not working.
+	Problem bool
+}
+
+// ListTunDevices returns every Wintun device on the machine, read-only.
+//
+// Used by the diagnostics page so the user can see what is actually installed
+// instead of guessing from a failing TUN switch.
+func ListTunDevices() ([]TunDevice, error) {
+	devices, err := listWintunDevices()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TunDevice, 0, len(devices))
+	for _, d := range devices {
+		out = append(out, TunDevice{
+			Name:       d.Name,
+			InstanceID: d.InstanceID,
+			GUID:       guidFromInstanceID(d.InstanceID),
+			Bound:      d.active(),
+			Problem:    d.Problem,
+		})
+	}
+	return out, nil
+}
+
+// RemoveTunDeviceByID removes one device by its instance ID, after checking that
+// it is safe: never a bound device.
+//
+// This is the explicit, user-initiated path for leftovers ("删除旧设备"). The
+// automatic paths stay narrow on purpose; this one takes the exact device the user
+// pointed at, so there is no guessing by name.
+func RemoveTunDeviceByID(instanceID string) error {
+	devices, err := listWintunDevices()
+	if err != nil {
+		return fmt.Errorf("枚举 TUN 设备失败: %w", err)
+	}
+	for _, d := range devices {
+		if !strings.EqualFold(d.InstanceID, instanceID) {
+			continue
+		}
+		if d.active() {
+			return fmt.Errorf("设备 %s 正在使用，不能删除", d.Name)
+		}
+		if err := removeWintunDevice(d.InstanceID); err != nil {
+			return err
+		}
+		refreshWintunDevices()
+		return nil
+	}
+	return fmt.Errorf("设备 %s 不存在", instanceID)
+}
