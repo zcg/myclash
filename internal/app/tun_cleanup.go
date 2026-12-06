@@ -86,7 +86,16 @@ func (a *App) cleanupTunAdapterAsync(reason string) {
 // Embedded.Stop: removing a device that is already gone is a no-op, not an error,
 // so the two paths cannot produce a false "清理失败" line.
 func (a *App) cleanupTunAdapter(reason string) {
-	if !a.tunWantedByUser() && !a.tunAdapterPresent {
+	// Decide from what this run actually did, not from the setting.
+	//
+	// The old guard was `!tunWantedByUser() && !tunAdapterPresent`. Turning TUN off
+	// saves Enable=false first, so the setting was already false, and
+	// tunAdapterPresent only becomes true when the probe happened to observe the
+	// adapter - it is false when the core died early, and the TUN guard resets it.
+	// The two together skipped the removal while a device was on the machine,
+	// leaving it until the next launch.
+	created := a.tunDeviceCreated()
+	if !created {
 		return
 	}
 	names := a.tunCleanupNames()
@@ -99,22 +108,33 @@ func (a *App) cleanupTunAdapter(reason string) {
 			lastErr = err
 		}
 	}
-	a.tunAdapterPresent = false
 	a.mu.Lock()
+	a.tunAdapterPresent = false
 	a.tunLiveDevice = ""
+	a.tunAdapterCreated = false
 	a.mu.Unlock()
 	if lastErr != nil {
 		a.writeLogFile(coreEntry("warning", "清理 TUN 网卡失败（"+reason+"）: "+lastErr.Error()))
 		return
 	}
+	// The diagnostics list is cached for 1.5s; without this it kept offering a
+	// delete button for a device that was just removed, and clicking it reported
+	// "设备不存在".
+	a.invalidateTunDevices()
 	a.writeLogFile(coreEntry("info", "已删除 TUN 网卡（"+reason+"）: "+strings.Join(names, " / ")))
 }
 
-// tunWantedByUser reads the setting rather than the live flag, so a cleanup
-// still runs when the flag was flipped off just before the removal.
-func (a *App) tunWantedByUser() bool {
-	if a.settings == nil {
-		return false
+// tunDeviceCreated reports whether this run has a reason to delete a device.
+//
+// True when a core was started with TUN on, when the probe ever saw the adapter,
+// or when the setting is still on (a device may exist from an earlier run). It is
+// deliberately independent of the current setting value, which is flipped to
+// false just before cleanup is requested.
+func (a *App) tunDeviceCreated() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tunAdapterCreated || a.tunAdapterPresent || a.tunLiveDevice != "" {
+		return true
 	}
-	return a.settings.Get().TUN.Enable
+	return a.settings != nil && a.settings.Get().TUN.Enable
 }

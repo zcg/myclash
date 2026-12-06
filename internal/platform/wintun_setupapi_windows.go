@@ -87,10 +87,24 @@ func enumerateWintunDevices() ([]wintunDevice, error) {
 	}
 	defer procSetupDiDestroyDeviceInfoList.Call(h)
 
+	// Index the live adapters by interface GUID, NOT by name.
+	//
+	// A Wintun device's friendly name is the TunnelType ("Meta Tunnel"), while the
+	// adapter that appears in GetAdaptersAddresses is named after the config's
+	// device field ("myclash"). Indexing by name therefore never matched and every
+	// device reported LUID 0, which silently disabled the one rule that keeps a
+	// device in use from being deleted.
+	//
+	// The GUID is the same on both sides: sing-tun creates the adapter with
+	// md5("wintun"+device) and Windows reports that GUID on the PnP instance and
+	// on the TCPIP adapter. Measured: device and adapter both
+	// {6342D158-B613-F80C-4E13-97C9A1E22F51}.
 	adapters, _ := adapterGUIDList()
-	byName := make(map[string]uint64, len(adapters))
+	byGUID := make(map[string]uint64, len(adapters))
 	for _, a := range adapters {
-		byName[strings.ToLower(a.Name)] = a.LUID
+		if a.GUID != "" {
+			byGUID[strings.ToUpper(a.GUID)] = a.LUID
+		}
 	}
 
 	var devices []wintunDevice
@@ -114,11 +128,12 @@ func enumerateWintunDevices() ([]wintunDevice, error) {
 		if name == "" {
 			name = devicePropertyString(h, &info, spdrpDeviceDesc)
 		}
+		guid := guidFromInstanceID(instanceID)
 		devices = append(devices, wintunDevice{
 			InstanceID: instanceID,
 			Name:       name,
 			Problem:    deviceHasProblem(info.DevInst),
-			LUID:       byName[strings.ToLower(name)],
+			LUID:       byGUID[strings.ToUpper(guid)],
 		})
 	}
 	return devices, nil
@@ -235,11 +250,43 @@ func removeWintunDevice(instanceID string) error {
 			h,
 			uintptr(unsafe.Pointer(&info)),
 		); r == 0 {
-			return fmt.Errorf("卸载 %s 失败: %w", instanceID, err)
+			// SetupDiCallClassInstaller returns FALSE with LastError 0 when the
+			// class installer vetoed the removal, so "%w" produced the absurd
+			// "卸载 ... 失败: The operation completed successfully". Ask the device
+			// node why instead: CM_Get_DevNode_Status reports both a problem code
+			// (driver still starting, device in use) and the removal veto.
+			return fmt.Errorf("卸载 %s 失败: %s", instanceID, removalFailureReason(info.DevInst, err))
 		}
 		return nil
 	}
 	return fmt.Errorf("设备 %s 未找到", instanceID)
+}
+
+// removalFailureReason explains a refused DIF_REMOVE.
+func removalFailureReason(devInst uint32, callErr error) string {
+	var status, problem uint32
+	r, _, _ := procCMGetDeviceStatus.Call(
+		uintptr(unsafe.Pointer(&status)),
+		uintptr(unsafe.Pointer(&problem)),
+		uintptr(devInst),
+		0,
+	)
+	if r == crSuccess {
+		switch {
+		case problem == 0x34: // CM_PROB_DISABLED_NO_HARDWARE / pending removal
+			return "设备正在被系统移除，稍后重试"
+		case problem != 0:
+			return fmt.Sprintf("设备状态异常（代码 %d），可能是驱动仍在收尾或设备被占用", problem)
+		case status&dnHasProblem != 0:
+			return "设备当前不可用，系统拒绝卸载；请稍后重试或重启电脑"
+		}
+	}
+	if errno, ok := callErr.(windows.Errno); ok && errno != 0 && errno != windows.ERROR_SUCCESS {
+		return errno.Error()
+	}
+	// No errno and no problem code: the class installer vetoed it, which in
+	// practice means another component still has the adapter open.
+	return "系统拒绝卸载（设备可能仍被占用）"
 }
 
 // wintunInstanceIDs lists the instance IDs of Wintun devices, for diagnostics.

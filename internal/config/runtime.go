@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -65,6 +66,9 @@ type Options struct {
 	TUN            TUNOptions
 }
 
+// DefaultTunDevice is the adapter name used when the setting is empty.
+const DefaultTunDevice = "myclash"
+
 func (o Options) normalized() Options {
 	if o.MixedPort <= 0 || o.MixedPort > 65535 {
 		o.MixedPort = 7890
@@ -77,6 +81,15 @@ func (o Options) normalized() Options {
 	}
 	if o.TUN.MTU == 0 {
 		o.TUN.MTU = 9000
+	}
+	// One name, decided here.
+	//
+	// An empty device used to pass straight through, so mihomo fell back to its
+	// own default ("Meta") while the probe looked for "myclash" and cleanup
+	// refused to touch "Meta" - a device that existed, was ours, and could never
+	// be found or removed. Normalising once keeps all three in agreement.
+	if o.TUN.Enable && strings.TrimSpace(o.TUN.Device) == "" {
+		o.TUN.Device = DefaultTunDevice
 	}
 	return o
 }
@@ -173,12 +186,11 @@ func enforceTunOwnership(out []byte, opts Options) ([]byte, error) {
 	if opts.TUN.MTU > 0 {
 		tun["mtu"] = opts.TUN.MTU
 	}
-	// auto-redirect is a Windows-specific mihomo feature that needs the same
-	// elevation the adapter does; leaving a script's `true` in place made the
-	// core fail in a way that logged nothing useful.
-	if _, ok := tun["auto-redirect"]; ok {
-		tun["auto-redirect"] = opts.TUN.AutoRoute
-	}
+	// auto-redirect is NOT "auto-route". On Windows it maps to a WFP/WinFw
+	// redirection that needs its own service and privileges, and the UI checkbox
+	// labelled 自动路由 must not silently enable it: when it failed, the core
+	// logged nothing the app could surface. Leave whatever the profile or script
+	// chose; the app only guarantees the adapter identity above.
 	return yaml.Marshal(doc)
 }
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,22 @@ type Embedded struct {
 	// Wintun device it created: sing-tun's Close only closes the handle and
 	// leaves the PnP device registered.
 	tunDevice string
+	// ownerToken identifies the ONE live core instance that may own the adapter.
+	//
+	// Several Embedded values exist over a session (a restart creates a new one),
+	// and all of them use the same device name, hence the same GUID. A stale
+	// Stop must not delete the adapter that a newer instance just created, so
+	// removal is only performed by the owner that currently holds the token.
+	ownerToken uint64
+
+	// removalMu serialises adapter removal against the next Start.
+	//
+	// Removal cannot be cancelled: it is a PnP ioctl. Starting a new core on the
+	// same device name while a removal is still in flight is how a fresh adapter
+	// gets deleted a moment after it is created - the driver reports "started"
+	// and TUN is dead with nothing in the log. Start therefore waits for any
+	// removal to finish before it asks mihomo for a tunnel.
+	removalMu sync.Mutex
 }
 
 func NewEmbedded(home string, controllerPort int) (*Embedded, error) {
@@ -76,6 +93,9 @@ func (e *Embedded) Start(ctx context.Context, cfg []byte) error {
 	// Disable /restart, /upgrade and config writes: an app embedding mihomo
 	// must not let a local page replace its binary or restart the GUI.
 	route.SetEmbedMode(true)
+	// Do not create a tunnel while the previous one is still being removed.
+	e.removalMu.Lock()
+	defer e.removalMu.Unlock()
 	parsed, err := executor.ParseWithBytes(cfg)
 	if err != nil {
 		return fmt.Errorf("core: parse config: %w", err)
@@ -95,6 +115,9 @@ func (e *Embedded) Start(ctx context.Context, cfg []byte) error {
 	}
 	e.general = parsed.General
 	e.tunDevice = tunDeviceFromConfig(parsed)
+	if e.tunDevice != "" {
+		e.ownerToken = acquireTunOwner()
+	}
 	e.started = true
 	return nil
 }
@@ -121,36 +144,28 @@ func tunDeviceFromConfig(parsed *mihomoconfig.Config) string {
 	return tun.Device
 }
 
-// removeAdapter deletes the Wintun device that this run created.
-//
-// It is bounded and never fatal: the core has already shut down, and a device
-// that cannot be removed now is retried by the app's own cleanup on the next
-// start. Only the GUID derived from this exact device name is touched.
-func (e *Embedded) removeAdapter(device string) {
-	done := make(chan error, 1)
-	go func() {
-		done <- platform.RemoveTunAdapter(device)
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			// The next start's cleanup retries; never fail Stop for this.
-			println("core: remove TUN adapter:", err.Error())
-		}
-	case <-time.After(3 * time.Second):
-		// Wintun driver teardown can hang if a packet is in flight. Leave it to
-		// the start-time cleanup rather than block shutdown.
-	}
-}
-
 func (e *Embedded) reloadLocked(cfg []byte) error {
 	parsed, err := executor.ParseWithBytes(cfg)
 	if err != nil {
 		return fmt.Errorf("core: parse config: %w", err)
 	}
+	previous := e.tunDevice
+	next := tunDeviceFromConfig(parsed)
 	executor.ApplyConfig(parsed, false)
 	e.general = parsed.General
-	e.tunDevice = tunDeviceFromConfig(parsed)
+	e.tunDevice = next
+
+	// A reload can rename the adapter. mihomo builds the new one but never deletes
+	// the old device, and the start-time cleanup only looks for the CURRENT name,
+	// so a renamed device would stay on the machine forever.
+	if previous != "" && !strings.EqualFold(previous, next) {
+		e.removalMu.Lock()
+		err := platform.RemoveTunAdapter(previous)
+		e.removalMu.Unlock()
+		if err != nil {
+			reportCoreProblem("删除改名前的 TUN 网卡失败: " + err.Error())
+		}
+	}
 	return nil
 }
 
@@ -170,8 +185,28 @@ func (e *Embedded) SetMode(ctx context.Context, mode string) error {
 
 func (e *Embedded) Stop(ctx context.Context) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if !e.started {
+		// A stopped core can still own a device: the previous run may have been
+		// killed before it could remove it, and this process's own Stop may have
+		// been asked twice. Use the name from the last config this instance saw.
+		//
+		// Without this the only cleanup left was the next start with TUN enabled,
+		// so a user who never restarted the core kept a virtual NIC that nothing
+		// owned.
+		device := e.tunDevice
+		e.mu.Unlock()
+		if device != "" {
+			e.removalMu.Lock()
+			err := platform.RemoveTunAdapter(device)
+			e.removalMu.Unlock()
+			if err == nil {
+				e.mu.Lock()
+				if e.tunDevice == device && !e.started {
+					e.tunDevice = ""
+				}
+				e.mu.Unlock()
+			}
+		}
 		return nil
 	}
 	var general *mihomoconfig.General
@@ -205,15 +240,34 @@ func (e *Embedded) Stop(ctx context.Context) error {
 	// Wintun PnP device stays registered. Measured: after Stop the adapter was
 	// still listed by GetAdaptersAddresses with our GUID, so Windows kept a
 	// virtual NIC that nothing owned, and "关闭 TUN 会删除虚拟网卡" was false.
-	//
-	// Do it here, on this goroutine, before releasing the lock: a device that is
-	// still bound cannot be removed, and the handle is closed just above.
-	if e.tunDevice != "" {
-		e.removeAdapter(e.tunDevice)
-	}
+	device := e.tunDevice
 	e.general = nil
 	e.tunDevice = ""
 	e.started = false
+	e.mu.Unlock()
+
+	// Outside e.mu: removal is a PnP ioctl that can take a while, and holding the
+	// core lock across it blocked every Start/Reload/Stop behind it. removalMu
+	// keeps it exclusive with Start instead, which is the only ordering that
+	// matters: a device must not be created while its predecessor is being
+	// removed.
+	if device != "" {
+		e.removalMu.Lock()
+		owned := e.ownerToken != 0 && tunOwnerIsCurrent(e.ownerToken)
+		var err error
+		if owned {
+			releaseTunOwner(e.ownerToken)
+			err = platform.RemoveTunAdapter(device)
+		}
+		e.removalMu.Unlock()
+		if owned && err != nil {
+			// The next start's cleanup retries. Never fail Stop for this: the core
+			// is already down and the user's traffic is already restored.
+			reportCoreProblem("删除 TUN 网卡失败: " + err.Error())
+		}
+	}
+	e.mu.Lock()
+	e.mu.Unlock()
 	return nil
 }
 

@@ -36,6 +36,11 @@ func (a *App) startCore() {
 	// worker. Rendering a profile used to run here, on the UI thread: reading
 	// the profile, merging the override and running the JavaScript sandbox
 	// could take seconds, which is what made the window show "未响应".
+	a.mu.Lock()
+	if a.tunActive() {
+		a.tunAdapterCreated = true
+	}
+	a.mu.Unlock()
 	go a.startCoreWorker(gen)
 }
 
@@ -91,6 +96,11 @@ func (a *App) startCoreWorker(gen int) {
 			a.writeLogFile(core.LogEntry{Type: "warning", Payload: err.Error()})
 		}
 	}
+	// Removal happens after Stop has already succeeded, so its failure has no
+	// return path. Route it into core.log instead of stderr.
+	core.SetProblemSink(func(msg string) {
+		a.writeLogFile(core.LogEntry{Type: "warning", Payload: msg})
+	})
 	embedded, err := core.NewEmbedded(core.Home(a.dataDir), a.settings.Get().Core.ControllerPort)
 	if err != nil {
 		a.coreStartFailed(gen, nil, nil, err)

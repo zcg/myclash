@@ -30,6 +30,8 @@ const (
 	tunFailureAddress
 	// tunFailureConflict: another client holds the same device.
 	tunFailureConflict
+	// tunFailureRemove: the device exists but Windows refused to uninstall it.
+	tunFailureRemove
 	// tunFailureOther: an unclassified TUN error.
 	tunFailureOther
 )
@@ -48,6 +50,10 @@ func classifyTUNFailure(raw string) (tunFailureKind, string) {
 	case strings.Contains(msg, "set ipv4 address") || strings.Contains(msg, "the object already exists") ||
 		strings.Contains(msg, "already exists"):
 		return tunFailureAddress, "网卡地址设置失败：上一次运行留下了同名设备。myclash 会在下次启动时清理；如仍失败，请重启电脑或手动删除「网络连接」里的 myclash 网卡。"
+	case strings.Contains(msg, "卸载") || strings.Contains(msg, "未能删除") ||
+		strings.Contains(msg, "系统尚未卸载完成"):
+		return tunFailureRemove, "虚拟网卡卸载失败。通常是驱动仍在收尾，或另一个程序正占用它。" +
+			"关闭其它 Clash/VPN 客户端后重试；若仍失败，重启电脑即可清除。"
 	case strings.Contains(msg, "open existing adapter"):
 		return tunFailureConflict, "同名虚拟网卡正被其它程序占用（多为另一个 Clash/VPN 客户端）。请关闭它，或在 TUN 页把网卡名改成别的名字。"
 	}
@@ -117,6 +123,8 @@ func tunFailureShort(kind tunFailureKind) string {
 		return "地址设置失败"
 	case tunFailureConflict:
 		return "网卡被占用"
+	case tunFailureRemove:
+		return "网卡卸载失败"
 	case tunFailureOther:
 		return "见日志"
 	}

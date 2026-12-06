@@ -408,6 +408,15 @@ func (a *App) explainTUNFailure() string {
 // which core.CaptureLogs writes into the app log; without this the UI could only
 // say "no adapter" and leave the user guessing.
 func (a *App) lastTUNLogError() string {
+	// The remembered TUN failure comes first: it is captured when the line is
+	// logged, so a busy connection log cannot push it out of the window.
+	a.mu.Lock()
+	last := a.lastTUNError
+	a.mu.Unlock()
+	if last != "" {
+		return last
+	}
+
 	entries := a.state.RecentLogs(600)
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]

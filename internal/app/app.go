@@ -242,8 +242,16 @@ type App struct {
 	tunProxyWasOn     bool
 	tunAdapter        tunAdapterInfo
 	tunAdapterPresent bool
-	tunAdapterGen     int
-	tunDevicesCache   *tunDeviceList
+	// tunAdapterCreated is set when a core start requested TUN, and cleared when
+	// the device has been removed. Cleanup keys off this rather than the setting,
+	// because the setting is flipped off before cleanup runs.
+	tunAdapterCreated bool
+	// lastTUNError keeps the newest TUN failure the core logged. Scanning the live
+	// log window lost it under heavy traffic, and then the UI degraded to "no
+	// adapter" even though the reason was known.
+	lastTUNError    string
+	tunAdapterGen   int
+	tunDevicesCache *tunDeviceList
 	// tunLiveDevice is the adapter name this run actually created, which can
 	// differ from tunDevice when an override script replaces the tun block.
 	// Cleanup must target this name, or the real adapter is left behind and the

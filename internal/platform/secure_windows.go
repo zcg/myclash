@@ -28,7 +28,7 @@ import (
 const dataDirDACLTemplate = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;%s)"
 
 func hardenPath(path string) error {
-	sid, err := currentUserSID()
+	sid, err := effectiveSIDFor(path)
 	if err != nil {
 		return err
 	}
@@ -41,10 +41,17 @@ func hardenPath(path string) error {
 	if err != nil {
 		return fmt.Errorf("security descriptor DACL: %w", err)
 	}
-	// Only replace the DACL. Ownership is NOT taken: taking it away from
-	// Administrators on an unelevated process fails halfway and can leave the
-	// user's own files unreadable, which is worse than the wide inherited ACL.
-	return windows.SetNamedSecurityInfo(
+	// Record the current DACL first. Replacing it is not atomic with respect to a
+	// failure inside SetNamedSecurityInfo, and an object left with a DACL that
+	// grants nobody anything is unrecoverable without taking ownership - exactly
+	// the state that made the app unable to read its own profile and logs.
+	backup, backupErr := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	var oldDACL *windows.ACL
+	if backupErr == nil {
+		oldDACL, _, _ = backup.DACL()
+	}
+
+	err = windows.SetNamedSecurityInfo(
 		path,
 		windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
@@ -53,6 +60,58 @@ func hardenPath(path string) error {
 		dacl,
 		nil, // sacl
 	)
+	if err == nil {
+		// Verify the new DACL is usable before reporting success: a DACL that does
+		// not grant this process access would turn every later read into
+		// "Access is denied".
+		if verifyErr := verifyReadable(path); verifyErr != nil {
+			restoreDACL(path, oldDACL)
+			return fmt.Errorf("tightened DACL is not readable by this process: %w", verifyErr)
+		}
+		return nil
+	}
+	restoreDACL(path, oldDACL)
+	return err
+}
+
+// verifyReadable checks that this process can still open the object.
+func verifyReadable(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// restoreDACL puts the previous DACL back after a failed or unusable change.
+func restoreDACL(path string, acl *windows.ACL) {
+	if acl == nil {
+		return
+	}
+	_ = windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION,
+		nil, nil, acl, nil,
+	)
+}
+
+// effectiveSIDFor returns the SID to grant full control on path.
+//
+// It must be the OBJECT'S OWNER, not the process token user. When an elevated
+// process creates a file under %APPDATA% the owner is usually BUILTIN// Administrators, and a DACL that names only the user breaks the case where the
+// app later runs unelevated - or, worse, leaves an object nobody can read.
+//
+// Falling back to the token user keeps the common (unelevated) case unchanged.
+func effectiveSIDFor(path string) (string, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err == nil {
+		owner, _, err := sd.Owner()
+		if err == nil && owner != nil {
+			return owner.String(), nil
+		}
+	}
+	return currentUserSID()
 }
 
 // currentUserSID returns the SID of the user this process runs as (the token

@@ -126,7 +126,12 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 		}
 		a.tunDeviceSection(c, p)
 		if a.scriptOverridesTun() {
-			ui.Text(c, "覆写脚本里设置了 tun 段，脚本优先：这里的开关和网卡名会被脚本覆盖。想去掉脚本的影响，请从脚本中删除对 tun 的赋值。").FontSize(a.fs(11)).TextColor(p.InkMuted)
+			// The old sentence claimed the script overrides everything. That is
+			// true for the routing shape (stack, hijack list, route flags) but not
+			// for the adapter identity: enable, device and mtu are re-asserted
+			// after the script, because a device the app cannot name is a device
+			// it cannot manage. Say exactly that.
+			ui.Text(c, "覆写脚本里设置了 tun 段：协议栈、劫持与路由选项以脚本为准；开关、网卡名和 MTU 由本应用保证，脚本改了也不生效。").FontSize(a.fs(11)).TextColor(p.InkMuted)
 		}
 		if probe := a.tunAdapterSnapshot(); probe.Found && probe.Name != a.tunDevice {
 			// The script or mihomo picked a different name than the one in the box.

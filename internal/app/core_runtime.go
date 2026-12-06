@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"myclash/internal/core"
+	"myclash/internal/platform"
 )
 
 // Core status is a small state machine shared by the UI, the tray and the
@@ -284,6 +285,10 @@ func (a *App) coreStartFailed(gen int, host core.Host, client *core.Client, err 
 	a.coreGen++
 	a.mu.Unlock()
 	a.state.SetStarted(false)
+	// Keep the raw error in the log. The UI shows the classified sentence, which is
+	// what the user can act on; the log keeps the original because the sentence can
+	// never carry every detail, and the next report needs the original text.
+	a.writeLogFile(core.LogEntry{Type: "error", Payload: "内核启动失败（原始错误）: " + err.Error()})
 	a.setError(fmt.Errorf("内核启动失败: %s", explainCoreStartError(err, a.settings.Get().Core.MixedPort)))
 	// Never leave the machine pointed at a port that never opened.
 	a.disableSystemProxyQuietly("")
@@ -303,7 +308,20 @@ func explainCoreStartError(err error, port int) string {
 	if strings.Contains(lower, "set ipv4 address") || strings.Contains(lower, "the object already exists") {
 		return "TUN 网卡残留导致启动失败。已尝试清理；如仍失败，请以管理员身份重启，或关闭 TUN 改用系统代理"
 	}
-	if strings.Contains(lower, "administrator") || strings.Contains(lower, "access is denied") {
+	// "Access is denied" is NOT proof of missing elevation. It is also what a
+	// profile file, a log file or the data directory returns when its ACL is
+	// wrong, and that used to be reported as "内核没有管理员权限" - sending the
+	// user to right-click "run as administrator" while the real cause was an
+	// unreadable file. Only claim the elevation problem when this process really
+	// lacks the token, and name the file when the error carries a path.
+	if strings.Contains(lower, "access is denied") || strings.Contains(lower, "permission denied") {
+		if !platform.IsElevated() {
+			return "内核没有管理员权限，TUN 无法接管流量。请以管理员身份重启 myclash"
+		}
+		return "读取配置或写入数据目录被系统拒绝（Access is denied），但当前进程已是管理员。" +
+			"这通常是数据目录或配置文件的权限被改坏了，可在「数据」页点「修复数据目录权限」；原始错误：" + msg
+	}
+	if strings.Contains(lower, "administrator") {
 		return "内核没有管理员权限，TUN 无法接管流量。请以管理员身份重启 myclash"
 	}
 	return msg

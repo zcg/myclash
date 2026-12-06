@@ -312,6 +312,18 @@ func (a *App) ready() {
 		e := core.LogEntry{Type: level, Payload: payload}
 		a.state.AppendLog(e)
 		a.writeLogFile(e)
+		// Keep the newest TUN failure separately. The live log window is capped
+		// and a busy connection log rolls it over within seconds; when that
+		// happened the TUN page could only say "no adapter" although the reason
+		// had been logged.
+		if level == "error" || level == "warning" {
+			lower := strings.ToLower(payload)
+			if strings.Contains(lower, "tun") || strings.Contains(lower, "adapter") {
+				a.mu.Lock()
+				a.lastTUNError = payload
+				a.mu.Unlock()
+			}
+		}
 	})
 	a.unifiedDelay = s.Advanced.UnifiedDelay
 	a.tcpConcurrent = s.Advanced.TCPConcurrent

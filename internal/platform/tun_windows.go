@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 // wintunDevice is one Wintun PnP device.
@@ -100,6 +101,16 @@ func SetTunDeviceGUID(fn func(name string) string) {
 }
 
 // isOurs reports whether the device was created for one of the given names.
+//
+// A GUID match alone means "a device created for this name by ANY sing-tun
+// client", because the GUID is md5("wintun"+name). That was the old rule, and it
+// would delete a device another program created with the same name - the exact
+// situation this app refuses to get into by rejecting "Meta" and by using its own
+// name.
+//
+// Callers therefore pass only names this process knows it created (the config it
+// loaded and the adapter it observed). The GUID check stays as the mechanism, and
+// active() - now that it actually works - is the last guard.
 func (d wintunDevice) isOurs(names []string) bool {
 	guid := guidFromInstanceID(d.InstanceID)
 	if guid == "" {
@@ -175,13 +186,17 @@ func RemoveTunAdapter(names ...string) error {
 }
 
 func removeOwnDevices(names []string, label string) error {
-	// Always enumerate fresh. The cached list is up to a second old, and this runs
-	// immediately after the core closed the adapter: a stale snapshot that still
-	// lists the device as "not bound" makes the removal a silent no-op.
+	// Always enumerate fresh, on both sides. The device list is cached for a second
+	// and the adapter list for longer. This runs immediately after the core closed
+	// the adapter, so a stale device snapshot still reports the device as unbound
+	// (silent no-op) and a stale adapter snapshot reports a closed adapter as
+	// still bound (device skipped).
 	//
-	// (That is exactly what happened: Stop() reported success while the adapter
-	// was still registered.)
+	// Both failure modes were observed here: Stop() reported success while the
+	// adapter was still registered, and the same device could be skipped as "in
+	// use" right after it was closed.
 	refreshWintunDevices()
+	resetAdapterGUIDCache()
 	devices, err := enumerateWintunDevices()
 	if err != nil {
 		// Never treat "cannot enumerate" as "nothing is there": that is how a
@@ -201,6 +216,7 @@ func removeOwnDevices(names []string, label string) error {
 		removed++
 	}
 	refreshWintunDevices()
+	resetAdapterGUIDCache()
 	if len(failed) > 0 {
 		prefix := "TUN 设备未能删除"
 		if label != "" {
@@ -208,7 +224,38 @@ func removeOwnDevices(names []string, label string) error {
 		}
 		return fmt.Errorf("%s: %s", prefix, strings.Join(failed, "; "))
 	}
-	return nil
+	if removed == 0 {
+		return nil
+	}
+
+	// PnP removal is asynchronous: DIF_REMOVE returns before the device node is
+	// gone. Report what is actually true, because the caller logs success and the
+	// next start fails with "cannot create a file when that file already exists".
+	return confirmRemoved(names)
+}
+
+// confirmRemoved waits for the devices it removed to disappear from the system,
+// retrying once. It returns an error describing what is still present.
+func confirmRemoved(names []string) error {
+	// 400ms is roughly one driver teardown; two rounds cover a busy one.
+	for attempt := 0; attempt < 2; attempt++ {
+		time.Sleep(200 * time.Millisecond)
+		refreshWintunDevices()
+		devices, err := enumerateWintunDevices()
+		if err != nil {
+			return nil // cannot verify; do not manufacture a failure
+		}
+		var still []string
+		for _, d := range devices {
+			if d.isOurs(names) {
+				still = append(still, d.InstanceID)
+			}
+		}
+		if len(still) == 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("TUN 设备仍在系统中（系统尚未卸载完成）")
 }
 
 // HasTunAdapter reports whether a device for one of the names is registered.

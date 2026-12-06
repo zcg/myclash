@@ -33,6 +33,14 @@ func validateTunDevice(name string) string {
 			return "网卡名不能包含控制字符"
 		}
 	}
+	// "Meta" is the default device name of every sing-tun based client. Using it
+	// would mean sharing ONE Wintun device - the GUID is derived from the name -
+	// with Clash Verge, FlClash and anything else on the machine. This app also
+	// refuses to delete that name (it cannot tell whose tunnel it is), so a device
+	// created under it could never be cleaned up. Reject it here instead.
+	if strings.EqualFold(strings.TrimSpace(name), tunDefaultName) {
+		return "「Meta」是所有 sing-tun 客户端的默认网卡名，会和其他客户端共用同一块虚拟网卡，请换一个（例如 myclash）"
+	}
 	// A name that Windows already uses for a physical adapter would make the
 	// two indistinguishable in the network UI.
 	lower := strings.ToLower(name)
@@ -72,3 +80,20 @@ func (a *App) scriptOverridesTun() bool {
 	}
 	return false
 }
+
+// normalizeTunDevice returns the name the app will actually use.
+//
+// Empty means "not configured", and the single place that decides the fallback is
+// config.Options.normalized. Probe, cleanup and runtime all read the result, so
+// there is exactly one answer to "what is this adapter called".
+func normalizeTunDevice(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return defaultTunDeviceName
+	}
+	return name
+}
+
+// defaultTunDeviceName mirrors config.DefaultTunDevice; kept here so the app layer
+// does not import the config package for one constant in the hot path.
+const defaultTunDeviceName = "myclash"
