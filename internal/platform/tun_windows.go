@@ -189,13 +189,16 @@ func removeOwnDevices(names []string, label string) error {
 		return fmt.Errorf("枚举 TUN 设备失败: %w", err)
 	}
 	var failed []string
+	removed := 0
 	for _, d := range devices {
 		if !d.isOurs(names) || d.active() {
 			continue
 		}
 		if err := removeWintunDevice(d.InstanceID); err != nil {
 			failed = append(failed, d.Name+" ("+d.InstanceID+"): "+err.Error())
+			continue
 		}
+		removed++
 	}
 	refreshWintunDevices()
 	if len(failed) > 0 {

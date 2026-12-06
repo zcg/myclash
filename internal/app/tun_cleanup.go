@@ -71,16 +71,20 @@ func (a *App) tunCleanupNames() []string {
 
 // cleanupTunAdapterAsync removes the adapter on a worker and returns at once.
 //
-// Every UI callback must use this. Removal shells out to PowerShell/pnputil and
-// measured up to 20s on a machine with leftover WINTUN devices: calling the
-// synchronous version from a render or click handler froze the whole window
-// ("myclash.exe 未响应") while the system proxy still pointed at the core.
+// Every UI callback must use this. Removal is a SetupAPI call that can take a
+// while when the driver is tearing down, and the synchronous version was once
+// invoked from a click handler: the window froze ("myclash.exe 未响应") while the
+// system proxy still pointed at the core.
 func (a *App) cleanupTunAdapterAsync(reason string) {
 	go a.cleanupTunAdapter(reason)
 }
 
 // cleanupTunAdapter removes the adapter if this run created one. It blocks while
-// the helper process runs, so only call it from a worker (or the quit path).
+// the removal runs, so only call it from a worker (or the quit path).
+//
+// It is idempotent and safe to race with the core's own removal in
+// Embedded.Stop: removing a device that is already gone is a no-op, not an error,
+// so the two paths cannot produce a false "清理失败" line.
 func (a *App) cleanupTunAdapter(reason string) {
 	if !a.tunWantedByUser() && !a.tunAdapterPresent {
 		return
