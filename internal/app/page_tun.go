@@ -93,7 +93,7 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 		case !a.tunEnable:
 			a.tunDiagRow(c, p, "TUN", "未开启")
 		case !platform.IsElevated():
-			a.tunDiagRow(c, p, "TUN", "未生效（进程无管理员权限）")
+			a.tunDiagRow(c, p, "TUN", "未生效（"+elevationShort()+"）")
 		case a.state.View().Started && a.tunAdapterSnapshot().Found:
 			a.tunDiagRow(c, p, "TUN", "已生效（虚拟网卡在运行）")
 		case a.state.View().Started && kind != tunFailureNone:
@@ -183,11 +183,28 @@ func (a *App) saveTUN() {
 	a.invalidate()
 }
 
-func elevationText() string {
-	if platform.IsElevated() {
-		return "已授权（管理员）"
+// elevationText must be precise. "已授权" is only true when the token is really
+// elevated; an administrator who launched without UAC consent is a third state,
+// and calling them "普通用户" hides the one action that fixes TUN.
+// elevationShort is the compact form for the diagnostics table.
+func elevationShort() string {
+	switch platform.CurrentElevation() {
+	case platform.ElevationAdminNotElevated:
+		return "管理员账户未提权，需右键以管理员身份运行"
+	case platform.ElevationStandard:
+		return "当前用户不是管理员"
 	}
-	return "未授权（普通用户）"
+	return ""
+}
+
+func elevationText() string {
+	switch platform.CurrentElevation() {
+	case platform.ElevationElevated:
+		return "已提权（管理员令牌）"
+	case platform.ElevationAdminNotElevated:
+		return "管理员账户，但未提权（需右键以管理员身份运行）"
+	}
+	return "普通用户（无管理员权限）"
 }
 
 func startedText(started bool) string {

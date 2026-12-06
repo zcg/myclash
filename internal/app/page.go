@@ -86,14 +86,22 @@ func (a *App) pageOverview(c *ui.Context, p acrylic.Palette) {
 		} else {
 			acrylic.Chip(c, p, "系统代理关", p.InkSubtle)
 		}
-		if platform.IsElevated() {
+		elevation := platform.CurrentElevation()
+		switch elevation {
+		case platform.ElevationElevated:
 			acrylic.Chip(c, p, "管理员运行", p.Success)
-		} else {
-			acrylic.Chip(c, p, "普通权限", p.InkSubtle)
-			// Without this the user had no way back to TUN after starting the
-			// app unelevated (for example from a terminal): the only hint was
+		case platform.ElevationAdminNotElevated:
+			// The user IS an administrator; saying "普通权限" was wrong and hid
+			// the one action that fixes TUN.
+			acrylic.Chip(c, p, "管理员账户 · 未提权", p.Danger)
+		default:
+			acrylic.Chip(c, p, "普通用户", p.InkSubtle)
+		}
+		if elevation != platform.ElevationElevated {
+			// Without this the user had no way back to TUN after starting the app
+			// unelevated (for example from a terminal): the only hint was
 			// "run as administrator" in a settings page they had no reason to
-			// open.
+			// open. It matters most for the administrator-without-consent case.
 			if acrylic.Button(c, p, "以管理员身份重启", false).Clicked() {
 				a.restartElevated()
 			}
