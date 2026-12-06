@@ -368,10 +368,14 @@ func (a *App) verifyTUNAdapter(gen int, device string) {
 	} else if a.tunRequested() && platform.IsElevated() {
 		a.setTUNFailure("Start TUN listening error: adapter not created (no error was logged)")
 	}
+	explanation := a.explainTUNFailure()
+	// Record it in the log file too. The user reports a broken TUN days later,
+	// when the in-memory log has rolled over; the file is what survives.
+	a.writeLogFile(coreEntry("error", "TUN 未生效: "+explanation))
 	a.mu.Lock()
-	a.errMsg = a.explainTUNFailure()
+	a.errMsg = explanation
 	a.mu.Unlock()
-	a.setStatus("TUN 未生效：" + a.explainTUNFailure())
+	a.setStatus("TUN 未生效：" + explanation)
 	a.invalidate()
 }
 

@@ -41,7 +41,10 @@ func hardenPath(path string) error {
 	if err != nil {
 		return fmt.Errorf("security descriptor DACL: %w", err)
 	}
-	err = windows.SetNamedSecurityInfo(
+	// Only replace the DACL. Ownership is NOT taken: taking it away from
+	// Administrators on an unelevated process fails halfway and can leave the
+	// user's own files unreadable, which is worse than the wide inherited ACL.
+	return windows.SetNamedSecurityInfo(
 		path,
 		windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
@@ -50,37 +53,6 @@ func hardenPath(path string) error {
 		dacl,
 		nil, // sacl
 	)
-	if err == nil {
-		return nil
-	}
-	// The DACL of a path this process may not even read cannot be replaced by a
-	// normal user. A machine that ran an earlier build has exactly that state:
-	// the directory is owned by Administrators and grants nothing to the user.
-	// Taking ownership is permitted for the owner (Administrators) or with
-	// SeTakeOwnership, so try it, then re-apply the DACL.
-	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION, currentUserSIDPointer(), nil, nil, nil); err != nil {
-		return fmt.Errorf("set DACL: %w (take ownership: %v)", err, err)
-	}
-	if err := windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil,
-	); err != nil {
-		return fmt.Errorf("set DACL after taking ownership: %w", err)
-	}
-	return nil
-}
-
-// currentUserSIDPointer returns the token user SID as a *windows.SID.
-func currentUserSIDPointer() *windows.SID {
-	token := windows.GetCurrentProcessToken()
-	user, err := token.GetTokenUser()
-	if err != nil {
-		return nil
-	}
-	return user.User.Sid
 }
 
 // currentUserSID returns the SID of the user this process runs as (the token
