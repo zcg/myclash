@@ -51,11 +51,11 @@ func TestProbeTunAdapterNoFalsePositive(t *testing.T) {
 	}
 }
 
-// probeTUNByName is used when the core reports a device name that is neither the
+// probeTUNForDevice is used when the core reports a device name that is neither the
 // configured one nor mihomo's default. It must never invent an adapter: an
 // unknown name has to come back as "not found".
 func TestProbeTUNByNameRejectsUnknownName(t *testing.T) {
-	info := probeTUNByName("myclash-no-such-adapter")
+	info := probeTUNForDevice("myclash-no-such-adapter")
 	if !info.Checked {
 		t.Fatal("probe did not run")
 	}
@@ -63,7 +63,7 @@ func TestProbeTUNByNameRejectsUnknownName(t *testing.T) {
 		t.Fatalf("probe invented adapter %q", info.Name)
 	}
 	// An empty name means the core could not be asked; that is not a match.
-	if got := probeTUNByName(""); got.Found {
+	if got := probeTUNForDevice(""); got.Found {
 		t.Fatalf("empty name matched adapter %q", got.Name)
 	}
 }
@@ -91,19 +91,6 @@ func TestProbeRejectsForeignAdapterWithOurDisplayName(t *testing.T) {
 	a.tunDevice = "myclash"
 	if names := a.tunCleanupNames(); len(names) != 1 || names[0] != "myclash" {
 		t.Fatalf("tunCleanupNames() = %v, want [myclash]", names)
-	}
-}
-
-// Name matching must not latch onto a longer, different name.
-func TestHasDeviceSuffixRejectsDifferentNames(t *testing.T) {
-	if hasDeviceSuffix("myclash-tun", "myclash") {
-		t.Error("myclash-tun must not count as a numbered variant of myclash")
-	}
-	if !hasDeviceSuffix("myclash 2", "myclash") {
-		t.Error("myclash 2 should count as a numbered variant")
-	}
-	if hasDeviceSuffix("Meta", "myclash") {
-		t.Error("Meta is a different name, not a variant of myclash")
 	}
 }
 

@@ -81,33 +81,6 @@ func init() {
 	platform.SetTunDeviceGUID(tunAdapterGUID)
 }
 
-// tunCandidateNames lists every name the adapter may have, in priority order.
-//
-// The configured name comes first; mihomo's own default follows, because it
-// ignores the configured name whenever it decides to calculate one itself.
-//
-// Probing is read-only, so "Meta" is fine here: if mihomo fell back to it, the
-// UI should show the adapter. Cleanup must NOT use this list: "Meta" is the
-// default of every sing-tun based client, so deleting it deletes a stranger's
-// tunnel. tunCleanupNames is the deletion list.
-func tunCandidateNames(device string) []string {
-	names := make([]string, 0, 3)
-	add := func(n string) {
-		if n == "" {
-			return
-		}
-		for _, existing := range names {
-			if existing == n {
-				return
-			}
-		}
-		names = append(names, n)
-	}
-	add(device)
-	add(tunDefaultName)
-	return names
-}
-
 // probeTUNAdapter finds the adapter mihomo created.
 //
 // The GUID is the identity and the only authority: sing-tun derives it from the
@@ -149,11 +122,14 @@ func probeTUNAdapter(device string) tunAdapterInfo {
 	return info
 }
 
-// probeTUNByName looks for the adapter the core says it created.
+// probeTUNForDevice looks for the adapter whose GUID is derived from the given
+// device name.
 //
-// Same rule as probeTUNAdapter: only the GUID of a name this app asked for can
-// match. The name alone is never accepted, because it is not an identity.
-func probeTUNByName(name string) tunAdapterInfo {
+// Despite the name it takes, the match is on the GUID and nothing else. sing-tun
+// creates the adapter with md5("wintun"+device) as its GUID, and Windows reports
+// that same GUID both on the PnP device and on the live TCPIP adapter (measured:
+// device "Meta Tunnel" and adapter "myclash" share {6342D158-...}).
+func probeTUNForDevice(name string) tunAdapterInfo {
 	info := tunAdapterInfo{Checked: true, CheckedAt: time.Now()}
 	if name == "" {
 		return info
@@ -185,27 +161,6 @@ func fillTUNInfo(info tunAdapterInfo, iface net.Interface, addrs []net.Addr) tun
 		info.Addr = addrs[0].String()
 	}
 	return info
-}
-
-// hasDeviceSuffix reports whether name is device followed by a separator and a
-// number, which is how Windows disambiguates duplicate adapter names.
-func hasDeviceSuffix(name, device string) bool {
-	if len(name) <= len(device) {
-		return false
-	}
-	if !equalFoldASCII(name[:len(device)], device) {
-		return false
-	}
-	rest := trimLeftSet(name[len(device):], " -_#")
-	if rest == "" {
-		return false
-	}
-	for _, r := range rest {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func equalFoldASCII(a, b string) bool {
@@ -300,7 +255,7 @@ func (a *App) guardTUNAdapter(gen int, device string) {
 			misses = 0
 			continue
 		}
-		if name := a.coreTUNDevice(); name != "" && probeTUNByName(name).Found {
+		if name := a.coreTUNDevice(); name != "" && probeTUNForDevice(name).Found {
 			misses = 0
 			continue
 		}
@@ -398,7 +353,7 @@ func (a *App) waitForTUNAdapter(gen int, device string) tunAdapterInfo {
 		info = probeTUNAdapter(device)
 		if !info.Found {
 			if name := a.coreTUNDevice(); name != "" {
-				if byName := probeTUNByName(name); byName.Found {
+				if byName := probeTUNForDevice(name); byName.Found {
 					info = byName
 				}
 			}

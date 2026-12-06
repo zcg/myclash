@@ -24,31 +24,6 @@ func TestTunAdapterGUID(t *testing.T) {
 	}
 }
 
-// mihomo's sing_tun listener has `var InterfaceName = "Meta"`, so the adapter it
-// creates is normally called "Meta" even when the profile asks for another
-// device name. Probing only the configured name reported "no adapter" while TUN
-// was working.
-func TestTunCandidateNames(t *testing.T) {
-	got := tunCandidateNames("myclash")
-	want := []string{"myclash", "Meta"}
-	if len(got) != len(want) {
-		t.Fatalf("tunCandidateNames = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("tunCandidateNames = %v, want %v", got, want)
-		}
-	}
-	// Empty device falls back to mihomo's own default too.
-	if names := tunCandidateNames(""); len(names) != 1 || names[0] != "Meta" {
-		t.Fatalf("tunCandidateNames(\"\") = %v, want [Meta]", names)
-	}
-	// No duplicates when the configured name already is Meta.
-	if names := tunCandidateNames("Meta"); len(names) != 1 {
-		t.Fatalf("tunCandidateNames(Meta) = %v, want one entry", names)
-	}
-}
-
 // The live value this was verified against: a real adapter named "Meta" on this
 // machine has GUID {0AFD3ED9-02C8-0811-124D-1682118B6574}.
 func TestTunAdapterGUIDMeta(t *testing.T) {
