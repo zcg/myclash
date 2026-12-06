@@ -67,10 +67,16 @@ func TestTunDeviceFromSettingsWithoutScript(t *testing.T) {
 	}
 }
 
-// With a script, the script wins: writing `config.tun = {...}` is an explicit
-// decision by the user, and silently overriding it caused "我在界面改了名字但没生效"
-// while looking like a bug in the app.
-func TestScriptWinsOverSettings(t *testing.T) {
+// A script owns the routing shape of the tunnel, not its identity.
+//
+// Writing `config.tun = {...}` from a script is an explicit decision and the stack
+// must follow it. But the adapter NAME is what lets this app find, inspect and
+// remove the device it created; a script that rebuilds the tun block from scratch
+// (the common shape in shared overrides) omits `device` without meaning to, and
+// then mihomo silently uses a default name. The result was a core that ran with a
+// tunnel nobody could see, and a UI that reported "adapter not created" with no
+// error to show. The name and MTU are therefore re-asserted after the script.
+func TestScriptControlsStackButNotAdapterIdentity(t *testing.T) {
 	script := `function main(config) {
   config['tun'] = { enable: true, stack: 'gvisor' };
   return config;
@@ -79,7 +85,10 @@ func TestScriptWinsOverSettings(t *testing.T) {
 	if got, _ := tun["stack"].(string); got != "gvisor" {
 		t.Fatalf("stack = %q, want gvisor (script should win)", got)
 	}
-	if _, has := tun["device"]; has {
-		t.Fatalf("device should be absent: the script replaced the whole tun block, got %v", tun["device"])
+	if got, _ := tun["device"].(string); got != "my-tun" {
+		t.Fatalf("device = %q, want my-tun (the app must keep the identity)", got)
+	}
+	if got, _ := tun["mtu"].(int); got != 9200 {
+		t.Fatalf("mtu = %v, want 9200", got)
 	}
 }

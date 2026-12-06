@@ -114,13 +114,26 @@ func (s *Store) CurrentMeta() (Profile, bool) {
 	return Profile{}, false
 }
 
-func (s *Store) Current() (Profile, bool) {
+// Current returns the selected profile with its raw bytes.
+//
+// The read error used to be discarded: a profile file that could not be read
+// (permissions changed by an older build, a half-synced disk) produced an empty
+// Raw, Runtime() fell back to a minimal config, and the core started without the
+// profile. The user saw a running core with no subscription, and — because the
+// fallback has no tun block — a TUN that never came up and never logged why.
+//
+// An unreadable profile is now an error the caller can report.
+func (s *Store) Current() (Profile, error) {
 	p, ok := s.CurrentMeta()
 	if !ok {
-		return Profile{}, false
+		return Profile{}, ErrNoProfile
 	}
-	p.Raw, _ = os.ReadFile(s.pathFor(p.UID))
-	return p, true
+	raw, err := os.ReadFile(s.pathFor(p.UID))
+	if err != nil {
+		return Profile{}, fmt.Errorf("config: read profile %q: %w", p.Name, err)
+	}
+	p.Raw = raw
+	return p, nil
 }
 
 func (s *Store) AddLocal(name string, raw []byte) (Profile, error) {
@@ -558,3 +571,6 @@ func (s *Store) ScriptFor(uid string) ([][]byte, error) {
 	}
 	return scripts, nil
 }
+
+// ErrNoProfile means no profile is selected.
+var ErrNoProfile = errors.New("config: no profile selected")

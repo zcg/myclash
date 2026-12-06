@@ -86,9 +86,20 @@ func (o Options) normalized() Options {
 // fields → script overrides, yielding the final YAML text.
 func (s *Store) Runtime(opts Options) ([]byte, error) {
 	opts = opts.normalized()
-	p, ok := s.Current()
-	if !ok || len(p.Raw) == 0 {
+	p, err := s.Current()
+	if errors.Is(err, ErrNoProfile) {
+		// Nothing selected is a legitimate state (fresh install); the minimal
+		// fallback keeps the core usable with direct connections.
 		return fallback(opts), nil
+	}
+	if err != nil {
+		// A selected profile that cannot be read is NOT "no config": falling back
+		// silently started a core with no subscription and no TUN, which looked
+		// like a TUN bug. Report it so the user sees the real cause.
+		return nil, err
+	}
+	if len(p.Raw) == 0 {
+		return nil, fmt.Errorf("config: profile %q is empty", p.Name)
 	}
 	raw := p.Raw
 	if ov, err := os.ReadFile(s.overridePath(p.UID)); err == nil && len(ov) > 0 {
@@ -124,7 +135,51 @@ func (s *Store) Runtime(opts Options) ([]byte, error) {
 		}
 	}
 
+	// Scripts run last, so they can replace the whole document. The app owns a
+	// few fields that decide whether the tunnel is reachable at all, and a script
+	// that rebuilds the config from scratch (a popular pattern in shared override
+	// scripts) drops them without knowing: `device` disappears, mihomo falls back
+	// to its default name, and the adapter it tries to open is not the one this
+	// app manages. Re-assert the ownership fields after the scripts.
+	out, err = enforceTunOwnership(out, opts)
+	if err != nil {
+		return nil, fmt.Errorf("配置收尾失败: %w", err)
+	}
 	return out, nil
+}
+
+// enforceTunOwnership re-applies the TUN fields the app owns after scripts have
+// run.
+//
+// Only the fields that decide WHICH adapter is used and WHETHER one is created are
+// forced; the stack, the hijack list and the routing flags stay whatever the
+// profile or the script chose. When TUN is off the block is left untouched, so a
+// script that enables it deliberately still works.
+func enforceTunOwnership(out []byte, opts Options) ([]byte, error) {
+	if !opts.TUN.Enable {
+		return out, nil
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		return nil, err
+	}
+	tun, ok := doc["tun"].(map[string]any)
+	if !ok {
+		tun = map[string]any{}
+		doc["tun"] = tun
+	}
+	tun["enable"] = true
+	tun["device"] = opts.TUN.Device
+	if opts.TUN.MTU > 0 {
+		tun["mtu"] = opts.TUN.MTU
+	}
+	// auto-redirect is a Windows-specific mihomo feature that needs the same
+	// elevation the adapter does; leaving a script's `true` in place made the
+	// core fail in a way that logged nothing useful.
+	if _, ok := tun["auto-redirect"]; ok {
+		tun["auto-redirect"] = opts.TUN.AutoRoute
+	}
+	return yaml.Marshal(doc)
 }
 
 func inject(doc map[string]any, opts Options) {

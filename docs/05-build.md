@@ -22,7 +22,7 @@ go test ./internal/...
 2. `go run ./internal/winres -arch amd64,arm64`（重新生成资源对象）。
 3. `git tag v<version>`，与 `mygo.json` 一致。
 
-当前：`0.13.0`。
+当前：`0.13.1`。
 
 ## Windows 资源与清单（重要）
 
