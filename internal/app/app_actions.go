@@ -318,8 +318,13 @@ func (a *App) toggleTUN() {
 	}
 }
 
+// isElevated is a seam for tests: CI's Windows runner is elevated, while the
+// behaviour under test is "TUN needs the token". Production uses the platform
+// check; tests can state the answer instead of inheriting the runner's UAC.
+var isElevated = platform.IsElevated
+
 func (a *App) tunActive() bool {
-	return a.tunEnable && platform.IsElevated()
+	return a.tunEnable && isElevated()
 }
 
 func (a *App) toggleSystemProxy(on bool) {

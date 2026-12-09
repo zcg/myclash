@@ -62,8 +62,12 @@ func TestTunActiveRequiresWantedAndElevated(t *testing.T) {
 		t.Fatal("TUN active without the preference")
 	}
 	a.tunEnable = true
-	// The test process is not elevated (and platform.SetQuiet does not change
-	// IsElevated), so this must be false regardless of the preference.
+	// State the elevation answer instead of assuming the test process is not
+	// elevated: GitHub's Windows runner is, and the test then failed there
+	// while passing on a developer machine launched without UAC.
+	oldElevated := isElevated
+	isElevated = func() bool { return false }
+	t.Cleanup(func() { isElevated = oldElevated })
 	if a.tunActive() {
 		t.Fatal("TUN active on a non-elevated process")
 	}
