@@ -123,12 +123,12 @@ func tokenInAdministrators(token windows.Token) (bool, error) {
 // which is precisely how a "quit" leaves a process in Task Manager. ExitProcess
 // does not return; os.Exit is a second net for the (impossible) case it does.
 func ForceQuit() {
-	if k32 := windows.NewLazySystemDLL("kernel32.dll"); k32.Load() == nil {
-		proc := k32.NewProc("ExitProcess")
-		if proc.Find() == nil {
-			_, _, _ = proc.Call(0)
-		}
-	}
+	// TerminateProcess first, not ExitProcess. ExitProcess runs every DLL's
+	// DllMain on the way out; a wedged hook (Wintun, the tray shell, an AV
+	// driver) leaves the process alive with one thread and no window, which is
+	// exactly the "任务管理器里还有僵尸进程" state. TerminateProcess does not run
+	// DLL detach and cannot be blocked by one.
 	_ = windows.TerminateProcess(windows.CurrentProcess(), 0)
+	// Only reached if TerminateProcess itself failed.
 	os.Exit(0)
 }

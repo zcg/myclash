@@ -164,16 +164,15 @@ func (a *App) registerHotkeys() {
 }
 
 func (a *App) quitApp() {
-	// Remove the notification icon first; the window and its menu callback can
-	// be the very thing that is stuck.
+	// Arm the supervisor before touching the tray. Destroy marshals to the UI
+	// thread, which is the very thread the tray menu callback runs on: if the
+	// shell is wedged there, arming the watchdog afterwards would never happen.
+	a.beginSupervisedQuit(func() { mygo.App.Quit() }, quitBudget)
+	// The icon is cosmetic; it must not be able to keep the process alive.
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	// Quitting is supervised: the watchdog is armed before MyGo's quit request,
-	// and terminates the process if the native loop never returns. See
-	// exit_supervisor.go for why that is necessary.
-	a.beginSupervisedQuit(func() { mygo.App.Quit() }, quitBudget)
 }
 
 // requestRelaunch restarts the process after an update replaced the binary on
@@ -182,14 +181,12 @@ func (a *App) quitApp() {
 // new instance takes the single-instance lock, so a still-closing old process
 // can no longer race it.
 func (a *App) requestRelaunch() {
+	// Same order as quitApp: arm the watchdog before anything that can block.
+	a.beginSupervisedQuit(func() { mygo.App.Relaunch() }, 15*time.Second)
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	// Relaunch reuses the same supervision: MyGo's relaunch also runs on the
-	// native loop, and a process left behind would hold the single-instance
-	// lock so the new copy could never start.
-	a.beginSupervisedQuit(func() { mygo.App.Relaunch() }, 15*time.Second)
 }
 
 // tunMenuLabel and coreMenuLabel keep the tray text honest: the checkbox is only

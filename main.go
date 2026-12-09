@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -11,9 +10,20 @@ import (
 	"github.com/egoist/mygo"
 
 	"myclash/internal/app"
+	"myclash/internal/platform"
 )
 
 func main() {
+	// Never let main return normally. Go's exit path calls ExitProcess, which
+	// runs DllMain for every loaded DLL; a wedged Wintun, tray shell or AV hook
+	// then leaves the process in Task Manager with one thread and no window,
+	// long after Run() returned. TerminateProcess does not run DllMain and
+	// cannot be blocked by one. This is the same primitive Chromium's
+	// ImmediateExit, taskkill /F and Sysinternals pskill use.
+	//
+	// It runs after the panic logger below: on a panic the stack is written
+	// first, then the process is terminated.
+	defer platform.ForceQuit()
 	// Capture panics before they reach the runtime's default handler: a GUI app
 	// has no console, so a panic otherwise looks like "它自己闪退了" with no
 	// trace at all. The stack goes to <userData>/logs/panic.log.
@@ -35,8 +45,9 @@ func main() {
 	_ = debug.SetGCPercent
 
 	if err := app.Run(); err != nil {
+		// Do not call log.Fatal/os.Exit here: that is ExitProcess again, and it
+		// would skip the deferred TerminateProcess that makes quitting reliable.
 		writePanicLog(err, nil)
-		log.Fatal(err)
 	}
 }
 
