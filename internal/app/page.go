@@ -589,7 +589,7 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, "保留时间").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		acrylic.SegmentedText(c, p, &a.logRetentionIdx, "永久", "1 天", "7 天", "30 天")
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			acrylic.TextField(c, p, &a.logMaxText, acrylic.TextFieldOptions{Label: "单文件上限 MB", Description: "达到上限时清空当前日志文件", Width: 190})
+			acrylic.TextField(c, p, &a.logMaxText, acrylic.TextFieldOptions{Label: "单文件上限 MB", Description: "达到上限时清空当前日志文件（最大 200 MB）", Width: 190})
 			if acrylic.Button(c, p, "应用日志策略", false).Clicked() {
 				mb := atoiSafe(a.logMaxText)
 				if mb <= 0 {

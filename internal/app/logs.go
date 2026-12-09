@@ -3,104 +3,261 @@ package app
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"myclash/internal/core"
+	"myclash/internal/settings"
 )
 
-// openLogFile applies the retention policy before loading the day's history:
-//   - lines older than logs.retention are dropped;
-//   - the current file is truncated when it is already over logs.max_size_mb.
+const (
+	// logTailReadBytes is how much of an existing log is loaded into the live
+	// view at startup. It is a fixed budget: the startup cost must not depend on
+	// how large yesterday's file grew.
+	logTailReadBytes = 512 << 10
+	// logPendingMax bounds the lines buffered before the file is open. Startup
+	// failures can be logged before settings.yaml has been read; those lines
+	// are flushed once the file handle exists.
+	logPendingMax = 512
+)
+
+// logCapMB turns the stored value into a usable cap. A missing/zero value (an
+// old settings file, or a settings file that could not be read yet) means the
+// default, and nothing may exceed the hard ceiling. The cap is a promise: it
+// must hold even when the user asks for "unlimited" by typing a huge number.
+func logCapMB(mb int) int {
+	if mb <= 0 {
+		return settings.DefaultLogSizeMB
+	}
+	if mb > settings.MaxLogSizeMB {
+		return settings.MaxLogSizeMB
+	}
+	return mb
+}
+
+func logCapBytes(mb int) int64 { return int64(logCapMB(mb)) << 20 }
+
+// openLogFile prepares <userData>/logs/core.log for appending.
 //
-// The file keeps one line per event:
+// Cost is O(1) in the size of the existing file:
+//   - an oversized log is truncated by path (a metadata operation, no scan);
+//   - only the last logTailReadBytes are read for the live log view;
+//   - retention pruning never runs here; it is a background maintenance task.
 //
-//	RFC3339 \t level \t payload
+// An older build pruned by copying the whole file to core.log.tmp before the
+// window was created. With a 12.8 GB log that turned every launch into tens of
+// GB of disk I/O and the window never appeared. Nothing on the startup path may
+// ever stream the log again.
 func (a *App) openLogFile(userData string) {
 	dir := filepath.Join(userData, "logs")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
 	path := filepath.Join(dir, "core.log")
-	a.mu.Lock()
-	retention := logRetentionValue(a.logRetentionIdx)
-	maxMB := a.logMaxMB
-	a.mu.Unlock()
-	cutoff := logCutoff(retention)
-	_ = pruneLogFile(path, cutoff)
-	_ = enforceLogSize(path, int64(maxMB)<<20)
 
-	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
-		f, err := os.Open(path)
-		if err == nil {
-			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 64*1024), 1024*1024)
-			for sc.Scan() {
-				parts := strings.SplitN(sc.Text(), "\t", 3)
-				if len(parts) == 3 {
-					a.state.AppendLog(core.LogEntry{Type: parts[1], Payload: parts[2]})
-				}
-			}
-			f.Close()
-		}
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
+	a.mu.Lock()
+	mb := a.logMaxMB
+	a.mu.Unlock()
+	capBytes := logCapBytes(mb)
+
+	a.logMu.Lock()
+	alreadyOpen := a.logFile != nil
+	a.logMu.Unlock()
+	if alreadyOpen {
+		// The second call happens after settings.yaml is loaded and carries the
+		// user's real policy. It only needs to enforce it, not reopen the file
+		// (reopening also used to leak the first handle).
+		a.applyLogCap(capBytes)
 		return
 	}
-	// Seed the byte counter with the file's current size so an existing log is
-	// capped correctly after a restart.
+
+	// Leftover from the old prune implementation. It can be gigabytes and is
+	// never useful.
+	_ = os.Remove(path + ".tmp")
+
+	if st, err := os.Stat(path); err == nil && st.Size() > capBytes {
+		// Truncate by path, never through an O_APPEND handle: on Windows an
+		// append-only handle lacks FILE_WRITE_DATA, so File.Truncate returns
+		// "Access is denied". That error used to be ignored, which is exactly
+		// why the cap never held and core.log reached 12.8 GB.
+		_ = os.Truncate(path, 0)
+	}
+
+	a.loadLogTail(path)
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		// A log file left unreadable by an old elevated run must not take the
+		// app down with it. The parent directory usually still allows deleting
+		// the entry; recreate it and let the ACL repair handle the rest.
+		if os.Remove(path) == nil {
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		}
+	}
+	if err != nil {
+		a.logMu.Lock()
+		a.logWriteErr = err
+		a.logMu.Unlock()
+		return
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		a.logMu.Lock()
+		a.logWriteErr = err
+		a.logMu.Unlock()
+		return
+	}
 	var size int64
 	if st, statErr := f.Stat(); statErr == nil {
 		size = st.Size()
 	}
+
 	a.logMu.Lock()
 	a.logFile = f
+	a.logPath = path
 	a.logBytes = size
+	a.logCapBytes = capBytes
+	pending := a.logPending
+	a.logPending = nil
 	a.logMu.Unlock()
+
+	// Early startup lines (e.g. a broken settings file) were buffered before
+	// the handle existed. Flush them through the same capped path.
+	for _, e := range pending {
+		a.writeLogFile(e)
+	}
 }
 
+// loadLogTail reads at most the last logTailReadBytes into the live view. The
+// first line may be partial when the read starts mid-file; it is dropped.
+func (a *App) loadLogTail(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return
+	}
+	start := st.Size() - logTailReadBytes
+	if start < 0 {
+		start = 0
+	}
+	if start > 0 {
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return
+		}
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	first := start > 0
+	for sc.Scan() {
+		if first {
+			first = false
+			continue
+		}
+		parts := strings.SplitN(sc.Text(), "\t", 3)
+		if len(parts) == 3 {
+			a.state.AppendLog(core.LogEntry{Type: parts[1], Payload: parts[2]})
+		}
+	}
+}
+
+// applyLogCap updates the cap after settings.yaml is read and enforces it
+// immediately (in O(1)).
+func (a *App) applyLogCap(capBytes int64) {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	a.logCapBytes = capBytes
+	a.enforceLogCapLocked()
+}
+
+// writeLogFile appends one event. Disk writes are best effort: the live view
+// must keep working even when the file cannot be opened or the disk is full.
 func (a *App) writeLogFile(e core.LogEntry) {
+	line := fmt.Sprintf("%s\t%s\t%s\n", time.Now().Format(time.RFC3339), e.Type, e.Payload)
+
 	a.logMu.Lock()
 	defer a.logMu.Unlock()
 	if a.logFile == nil {
-		return
-	}
-	line := fmt.Sprintf("%s\t%s\t%s\n", time.Now().Format(time.RFC3339), e.Type, e.Payload)
-	if _, err := a.logFile.WriteString(line); err == nil {
-		a.logBytes += int64(len(line))
-	}
-
-	a.mu.Lock()
-	maxBytes := int64(a.logMaxMB) << 20
-	a.mu.Unlock()
-	if maxBytes <= 0 {
-		return
-	}
-	// Compare against the running byte count instead of calling Stat on every
-	// line: logs are written on the kernel's hot path, and a syscall per entry
-	// showed up as measurable overhead while the proxy was busy.
-	if a.logBytes > maxBytes {
-		// The policy is "clear when the cap is reached", not an ever-growing
-		// chain of rotated files.
-		if err := a.logFile.Truncate(0); err == nil {
-			_, _ = a.logFile.Seek(0, 0)
-			a.logBytes = 0
+		if len(a.logPending) < logPendingMax {
+			a.logPending = append(a.logPending, e)
 		}
+		return
+	}
+	if _, err := a.logFile.WriteString(line); err != nil {
+		// Stop retrying on every log line: a permission error or a full disk
+		// would otherwise turn the hot path into a syscall storm. The in-memory
+		// log still shows what happened.
+		a.logWriteErr = err
+		_ = a.logFile.Close()
+		a.logFile = nil
+		return
+	}
+	a.logBytes += int64(len(line))
+	a.enforceLogCapLocked()
+}
+
+// enforceLogCapLocked clears the file the moment the cap is reached. The caller
+// holds logMu.
+func (a *App) enforceLogCapLocked() {
+	if a.logFile == nil || a.logCapBytes <= 0 || a.logBytes <= a.logCapBytes {
+		return
+	}
+	a.clearLogLocked(fmt.Sprintf("日志已达上限（%d MB），已自动清空", a.logCapBytes>>20))
+}
+
+// clearLogLocked truncates the open file to zero. The file must be opened
+// O_RDWR (not O_APPEND) for Truncate to work on Windows; the by-path fallback
+// keeps the promise even if a handle was opened elsewhere.
+func (a *App) clearLogLocked(marker string) {
+	if a.logFile == nil {
+		return
+	}
+	if err := a.logFile.Truncate(0); err != nil {
+		path := a.logPath
+		_ = a.logFile.Close()
+		a.logFile = nil
+		if path == "" {
+			a.logWriteErr = err
+			return
+		}
+		if err := os.Truncate(path, 0); err != nil {
+			a.logWriteErr = err
+			return
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			a.logWriteErr = err
+			return
+		}
+		a.logFile = f
+	}
+	// Truncate does not move the file pointer. Without this seek the next write
+	// lands at the old offset and the file becomes a hole padded with zeros.
+	if _, err := a.logFile.Seek(0, io.SeekStart); err != nil {
+		a.logWriteErr = err
+		return
+	}
+	a.logBytes = 0
+	if marker == "" {
+		return
+	}
+	line := fmt.Sprintf("%s\t%s\t%s\n", time.Now().Format(time.RFC3339), "warning", marker)
+	if _, err := a.logFile.WriteString(line); err == nil {
+		a.logBytes = int64(len(line))
 	}
 }
 
 func (a *App) clearLogs() {
 	a.state.ClearLogs()
 	a.logMu.Lock()
-	if a.logFile != nil {
-		if err := a.logFile.Truncate(0); err == nil {
-			_, _ = a.logFile.Seek(0, 0)
-			a.logBytes = 0
-		}
-	}
+	a.clearLogLocked("")
+	a.logPending = nil
 	a.logMu.Unlock()
 	if a.dataDir != "" {
 		// A core.log.1 can survive from the older rotation scheme; removing it
@@ -119,37 +276,58 @@ func (a *App) closeLogFile() {
 	a.logMu.Unlock()
 }
 
-// cleanupLogs applies the current retention and size limits immediately.
+// cleanupLogs applies the current retention and size limits. It runs on a
+// worker, never on the path that creates the window. The size cap is applied
+// first and in O(1); only a file that is already under the cap is eligible for
+// the (bounded) retention rewrite.
 func (a *App) cleanupLogs() {
 	if a.dataDir == "" {
 		return
 	}
 	a.mu.Lock()
 	retention := logRetentionValue(a.logRetentionIdx)
-	maxMB := a.logMaxMB
+	mb := a.logMaxMB
 	a.mu.Unlock()
 	path := filepath.Join(a.dataDir, "logs", "core.log")
+	cutoff := logCutoff(retention)
+	capBytes := logCapBytes(mb)
 
 	a.logMu.Lock()
 	if a.logFile != nil {
 		_ = a.logFile.Close()
 		a.logFile = nil
 	}
-	_ = pruneLogFile(path, logCutoff(retention))
-	_ = enforceLogSize(path, int64(maxMB)<<20)
-	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-		a.logFile = f
-		var size int64
-		if st, statErr := f.Stat(); statErr == nil {
-			size = st.Size()
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+		if st.Size() > capBytes {
+			// Never copy an oversized file. Clearing is the documented policy
+			// ("达到上限时清空"), and it is one metadata operation.
+			_ = os.Truncate(path, 0)
+		} else if !cutoff.IsZero() {
+			_ = pruneLogFile(path, cutoff)
 		}
-		a.logBytes = size
+	}
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		if _, err := f.Seek(0, io.SeekEnd); err != nil {
+			_ = f.Close()
+		} else {
+			var size int64
+			if st, statErr := f.Stat(); statErr == nil {
+				size = st.Size()
+			}
+			a.logFile = f
+			a.logPath = path
+			a.logBytes = size
+			a.logCapBytes = capBytes
+		}
 	}
 	a.logMu.Unlock()
 	a.invalidate()
 }
 
+// logMaintenance applies the policy once at startup (on this worker, after the
+// window exists) and then hourly.
 func (a *App) logMaintenance() {
+	a.cleanupLogs()
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
@@ -177,6 +355,9 @@ func logCutoff(retention string) time.Time {
 
 // pruneLogFile rewrites path without lines whose RFC3339 timestamp is older
 // than cutoff. Unparseable lines are kept rather than silently losing data.
+//
+// Callers must only pass a file whose size is already bounded by the size cap;
+// this function is not allowed to become a startup cost again.
 func pruneLogFile(path string, cutoff time.Time) error {
 	if cutoff.IsZero() {
 		return nil
@@ -190,7 +371,7 @@ func pruneLogFile(path string, cutoff time.Time) error {
 	}
 	defer f.Close()
 	tmp := path + ".tmp"
-	out, err := os.Create(tmp)
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -209,6 +390,11 @@ func pruneLogFile(path string, cutoff time.Time) error {
 			_ = os.Remove(tmp)
 			return err
 		}
+	}
+	if err := sc.Err(); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
+		return err
 	}
 	_ = f.Close()
 	if err := out.Close(); err != nil {

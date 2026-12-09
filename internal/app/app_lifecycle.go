@@ -63,6 +63,16 @@ func Run() error {
 			return nil
 		}
 	}
+	// `--repair-data-dir` is the elevated copy that fixes the DACL damage an
+	// older build left behind. It waits for the requesting process above, then
+	// repairs and continues as a normal (elevated) launch.
+	if hasFlag(os.Args[1:], "--repair-data-dir") && dirErr == nil {
+		if err := platform.ResetDataDirACL(dir); err != nil {
+			platform.InfoBox("myclash 数据目录权限修复失败", err.Error())
+			return err
+		}
+		traceStartup(dir, "acl-repaired")
+	}
 
 	traceStartup(dir, "before-instance-check")
 	if dirErr == nil {
@@ -114,6 +124,10 @@ func Run() error {
 		side:       "overview",
 		ctx:        rootCtx,
 		rootCancel: rootCancel,
+		dataDir:    dir,
+	}
+	if a.repairDataDirOnStartup() {
+		return nil
 	}
 	a.cancel = func() {}
 	a.activePage.Store("overview")
@@ -643,4 +657,14 @@ func (a *App) exitSoon() {
 // and turns "the window just disappeared" into an answerable question.
 func (a *App) noteExit(reason string) {
 	a.writeLogFile(core.LogEntry{Type: "info", Payload: "退出: " + reason})
+}
+
+// hasFlag reports whether name is present in args.
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name {
+			return true
+		}
+	}
+	return false
 }

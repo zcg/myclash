@@ -142,6 +142,10 @@ type App struct {
 	// opened or last cleared, so the size cap can be enforced without an
 	// os.Stat syscall on every single log line.
 	logBytes         int64
+	logPath          string
+	logPending       []core.LogEntry
+	logCapBytes      int64
+	logWriteErr      error
 	paintMu          sync.Mutex
 	lastTrafficPaint time.Time
 	lastConnPaint    time.Time

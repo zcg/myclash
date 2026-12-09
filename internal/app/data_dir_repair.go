@@ -2,7 +2,9 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 
 	"myclash/internal/platform"
 )
@@ -51,4 +53,95 @@ func (a *App) repairDataDirPermissions() {
 // dataDirRepairVisible shows the action only when something is actually wrong.
 func (a *App) dataDirRepairVisible() bool {
 	return a.dataDir != "" && a.dataDirNeedsRepair()
+}
+
+// dataDirAccessError probes the files startup actually needs, not just the
+// directory. An earlier build hardened the DACL under elevation; the directory
+// itself may have been reset since, while settings.yaml, profiles.yaml and the
+// log still deny the normal user. Reading the directory alone therefore misses
+// exactly the state that makes the app start with no window.
+func dataDirAccessError(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		return err
+	}
+	for _, name := range []string{"settings.yaml", "profiles.yaml", "instance.json"} {
+		f, err := os.Open(filepath.Join(dir, name))
+		if err == nil {
+			_ = f.Close()
+			continue
+		}
+		if os.IsNotExist(err) {
+			continue
+		}
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	logsDir := filepath.Join(dir, "logs")
+	entries, err := os.ReadDir(logsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("logs: %w", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		path := filepath.Join(logsDir, e.Name())
+		f, err := os.Open(path)
+		if err == nil {
+			_ = f.Close()
+			continue
+		}
+		if os.IsNotExist(err) {
+			continue
+		}
+		return fmt.Errorf("logs/%s: %w", e.Name(), err)
+	}
+	return nil
+}
+
+// repairDataDirOnStartup runs after the single-instance lock is held. If the
+// previous elevated run left files the current user cannot read, ask once for
+// the administrator token and hand off to a copy that resets the ACL. The
+// elevated copy continues startup normally; the user sees one UAC prompt
+// instead of a process that never shows a window.
+func (a *App) repairDataDirOnStartup() bool {
+	if a.dataDir == "" {
+		return false
+	}
+	if err := dataDirAccessError(a.dataDir); err == nil {
+		return false
+	}
+	traceStartup(a.dataDir, "data-dir-access-problem")
+	if platform.IsElevated() {
+		if err := platform.ResetDataDirACL(a.dataDir); err != nil {
+			platform.InfoBox("myclash 数据目录权限修复失败",
+				"无法恢复数据目录权限：\n\n"+err.Error()+"\n\n日志和数据仍在 "+a.dataDir)
+		} else {
+			traceStartup(a.dataDir, "acl-repaired")
+		}
+		return false
+	}
+	if !platform.MessageBox("myclash 需要修复数据目录权限",
+		"检测到 myclash 的数据文件被上一次以管理员身份运行的旧版本锁住，当前用户无法读取设置、订阅和日志。\n\n"+
+			"这需要一次管理员权限来恢复文件继承权限（不会删除或改写任何设置）。\n\n现在修复吗？") {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		platform.InfoBox("myclash 无法修复权限", err.Error())
+		return false
+	}
+	if err := platform.StartElevated(exe, a.dataDir, []string{
+		"--repair-data-dir",
+		"--elevated-handover", fmt.Sprint(os.Getpid()),
+	}); err != nil {
+		platform.InfoBox("myclash 无法请求管理员权限", err.Error())
+		return false
+	}
+	return true
 }

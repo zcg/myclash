@@ -11,6 +11,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const (
+	// DefaultLogSizeMB keeps a fresh install light; MaxLogSizeMB is the hard
+	// ceiling the app will never exceed, whatever the settings file says.
+	// core.log is written on the kernel hot path, so an unbounded file is a
+	// availability bug, not a preference.
+	DefaultLogSizeMB = 8
+	MaxLogSizeMB     = 200
+)
+
 // Settings is the user's intent, not the live state. Runtime facts (whether the
 // proxy is actually on, which profile is running) live in state.yaml instead.
 type Settings struct {
@@ -249,6 +258,13 @@ func NewStore(dir string) (*Store, error) {
 	}
 	st := &Store{path: filepath.Join(dir, "settings.yaml"), s: Default()}
 	if err := st.load(); err != nil {
+		// Never replace a file this user is merely not allowed to read. An old
+		// elevated build could leave a DACL that denies the normal user; the
+		// right answer is the explicit ACL repair, not silently discarding the
+		// user's settings and writing defaults over them.
+		if errors.Is(err, os.ErrPermission) || os.IsPermission(err) {
+			return nil, err
+		}
 		// A settings file that does not parse must never prevent the app from
 		// opening: the failure happens before any window exists, so the user
 		// would see "it starts and nothing happens" with nothing in the log.
@@ -450,8 +466,11 @@ func normalize(v Settings) Settings {
 	default:
 		v.Logs.Retention = "week"
 	}
-	if v.Logs.MaxSizeMB <= 0 || v.Logs.MaxSizeMB > 1024 {
-		v.Logs.MaxSizeMB = 8
+	if v.Logs.MaxSizeMB <= 0 {
+		v.Logs.MaxSizeMB = DefaultLogSizeMB
+	}
+	if v.Logs.MaxSizeMB > MaxLogSizeMB {
+		v.Logs.MaxSizeMB = MaxLogSizeMB
 	}
 	if v.Test.DelayURL == "" {
 		v.Test.DelayURL = "https://www.gstatic.com/generate_204"
