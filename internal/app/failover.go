@@ -19,11 +19,28 @@ const (
 	// can take the full timeout when a node is dead. Long timeouts multiplied by
 	// many members made failover take minutes and never finish before its
 	// deadline, so every "dead node" start looked like "nothing happens".
-	failoverProbeTimeout = 2500 * time.Millisecond
+	//
+	// 5s matches the delay the UI uses and the latency real nodes show under
+	// load (the connectivity panel regularly reports 1.6-3.6s). The old 2.5s
+	// cut off working-but-slow nodes and published "no available node" while
+	// traffic was flowing.
+	failoverProbeTimeout = 5 * time.Second
 	failoverConcurrency  = 8
 	failoverMaxMembers   = 24
 	failoverCooldown     = 30 * time.Second
 )
+
+// failoverNoNodeMsg is the banner shown after repeated sweeps find no usable
+// node. It is a fixed sentence so a later success can recognise and clear it:
+// one transient probe failure used to leave this banner on screen for the rest
+// of the session, even after traffic was flowing again.
+const failoverNoNodeMsg = "当前订阅没有可用节点（节点连不上或已过期）。国内网站仍可访问；请更新订阅或更换机场"
+
+// failoverWarnAfter is how many consecutive empty sweeps are required before
+// the banner is published. One is too eager: a single 2.5s probe hitting a
+// slow node during startup produced a permanent "no nodes" warning on a
+// healthy subscription.
+const failoverWarnAfter = 2
 
 // failoverOnce checks whether the connection group works and, when it does not,
 // selects the fastest reachable node in the same group.
@@ -41,6 +58,15 @@ func (a *App) failoverOnce(reason string) {
 	group, _ := a.proxyGroup, a.proxyNode
 	last := a.lastFailover
 	a.mu.Unlock()
+	// Direct mode does not use any node: probing the subscription's nodes and
+	// reporting "no available node" there is wrong, because the traffic is
+	// working exactly as asked.
+	if a.settings.Get().Core.Mode == "direct" {
+		if a.noteFailoverSuccess() {
+			a.invalidate()
+		}
+		return
+	}
 	if time.Since(last) < failoverCooldown {
 		return
 	}
@@ -75,6 +101,9 @@ func (a *App) failoverOnce(reason string) {
 	// answers is left alone: failover must not fight the user's choice.
 	if leaf != "" {
 		if _, err := client.Delay(context.Background(), leaf, a.testDelayURL, int(failoverProbeTimeout.Milliseconds())); err == nil {
+			if a.noteFailoverSuccess() {
+				a.invalidate()
+			}
 			return
 		}
 	}
@@ -92,18 +121,21 @@ func (a *App) failoverOnce(reason string) {
 		}
 	}
 	if candidate == "" {
-		// Be explicit: the machine's own network is fine, the airport is not.
-		// Without this the user sees "started but no internet" and blames the
-		// client, which is exactly the confusion this whole area caused.
-		msg := "当前订阅没有可用节点（节点连不上或已过期）。国内网站仍可访问；请更新订阅或更换机场"
+		// Be explicit, but only after the failure repeats: the machine's own
+		// network is fine, the airport is not. The banner is cleared again by
+		// the next successful probe (noteFailoverSuccess).
+		first := a.noteFailoverFailure()
 		a.mu.Lock()
-		a.errMsg = msg
 		a.lastFailover = time.Now()
 		a.mu.Unlock()
-		a.setStatus(msg)
+		if first {
+			a.writeLogFile(coreEntry("warning", failoverNoNodeMsg))
+		}
+		a.setStatus(failoverNoNodeMsg)
 		a.invalidate()
 		return
 	}
+	a.noteFailoverSuccess()
 	a.mu.Lock()
 	a.lastFailover = time.Now()
 	a.mu.Unlock()
@@ -124,6 +156,41 @@ func (a *App) failoverOnce(reason string) {
 	a.setStatus("节点「" + from + "」不可用（" + reason + "），已自动切换到「" + candidate + "」")
 	a.refreshProxies()
 	a.invalidate()
+}
+
+// noteFailoverSuccess resets the consecutive-miss counter and clears the
+// "no usable node" banner when it is the message currently on screen. It
+// reports whether the banner was removed, so the caller can repaint.
+//
+// Other errors are left alone: a TUN failure or a broken profile is more
+// specific than "no nodes", and it must not be wiped by a routine health sweep.
+func (a *App) noteFailoverSuccess() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failoverMisses = 0
+	if a.errMsg == failoverNoNodeMsg {
+		a.errMsg = ""
+		return true
+	}
+	return false
+}
+
+// noteFailoverFailure counts one sweep that found no reachable node and, after
+// failoverWarnAfter consecutive misses, publishes the banner. It reports
+// whether the banner was newly published, so the caller can log it once.
+func (a *App) noteFailoverFailure() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failoverMisses++
+	if a.failoverMisses < failoverWarnAfter {
+		return false
+	}
+	if a.errMsg != "" {
+		// A more specific error is already shown; do not hide it.
+		return false
+	}
+	a.errMsg = failoverNoNodeMsg
+	return true
 }
 
 // activeSelector follows the selection chain from GLOBAL down to the first

@@ -33,6 +33,12 @@ type Version struct {
 	Version string `json:"version"`
 }
 
+// Configs is the subset of the core's runtime configuration the app verifies
+// after changing it. The full document is much larger and changes with mihomo.
+type Configs struct {
+	Mode string `json:"mode"`
+}
+
 type ConnectionMeta struct {
 	Network         string `json:"network"`
 	Type            string `json:"type"`

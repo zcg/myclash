@@ -76,6 +76,15 @@ func (c *Client) TUNDevice(ctx context.Context) (string, error) {
 	return out.TUN.Device, nil
 }
 
+// Configs reports the runtime configuration the core is actually using.
+// It is the authority for "did the mode change take effect", as opposed to
+// what the UI asked for: the two used to diverge silently.
+func (c *Client) Configs(ctx context.Context) (Configs, error) {
+	var out Configs
+	err := c.do(ctx, http.MethodGet, "/configs", nil, &out)
+	return out, err
+}
+
 func (c *Client) Select(ctx context.Context, group, name string) error {
 	body := map[string]string{"name": name}
 	return c.do(ctx, http.MethodPut, "/proxies/"+url.PathEscape(group), body, nil)

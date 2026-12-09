@@ -53,6 +53,12 @@ func (a *App) selectProxy(group, name string) {
 			return
 		}
 		go a.persistProxy(group, name)
+		// A manual choice is the strongest evidence that the node works: clear
+		// the "no usable node" banner immediately instead of waiting for the
+		// next health sweep.
+		if a.noteFailoverSuccess() {
+			a.invalidate()
+		}
 		a.refreshProxies()
 	}()
 }

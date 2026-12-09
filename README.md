@@ -142,7 +142,7 @@ go tool mygo build -platform linux/amd64,linux/arm64
 开发模式：
 
 ```bash
-mygo dev
+go tool mygo dev
 ```
 
 ## CI 与发布

@@ -26,42 +26,80 @@ func (a *App) applyMode(idx int) {
 		return
 	}
 	mode := modes[idx]
+	previous := a.settings.Get().Core.Mode
 	if err := a.settings.Update(func(s *settings.Settings) { s.Core.Mode = mode }); err != nil {
+		// The widget already moved *a.modeIdx; put the segment back where the
+		// core still is, or the UI claims a mode the core never applied.
+		a.mu.Lock()
+		a.modeIdx = modeIndex(previous)
+		a.mu.Unlock()
 		a.setError(err)
+		a.invalidate()
 		return
 	}
 	a.mu.Lock()
 	host := a.host
 	client := a.client
 	gen := a.coreGen
+	a.modeIdx = modeIndex(mode)
 	a.mu.Unlock()
-	if host != nil {
-		go func() {
-			if err := host.SetMode(context.Background(), mode); err != nil {
-				a.setError(err)
-				return
+	if host == nil {
+		// No core yet: the choice is persisted and the next start reads it from
+		// settings, so say so instead of leaving the user to guess.
+		a.setStatus("模式已保存为" + modeLabel(mode) + "，启动内核后生效")
+		a.refreshTrayMenu()
+		a.invalidate()
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		if err := host.SetMode(ctx, mode); err != nil {
+			// The core rejected the change (stopped, wedged). Keep the saved
+			// intent for the next start, but do not leave the segment showing a
+			// mode this core is not in.
+			_ = a.settings.Update(func(s *settings.Settings) { s.Core.Mode = previous })
+			a.mu.Lock()
+			a.modeIdx = modeIndex(previous)
+			a.mu.Unlock()
+			a.setError(err)
+			a.invalidate()
+			return
+		}
+		if client != nil {
+			// Existing sessions keep the proxy they were opened with. Switching
+			// to direct changes the decision only for connections accepted
+			// afterwards, while a browser reuses keep-alive connections for
+			// minutes: the user sees "直连" selected and traffic still going
+			// through the node. Drop them so every following request is routed
+			// by the new mode.
+			_ = client.CloseAllConnections(ctx)
+			// Verify what the core really reports. The UI state is an intent;
+			// the core is the authority, and the two diverging silently is
+			// exactly the "切了没用" report.
+			if cfg, err := client.Configs(ctx); err == nil && cfg.Mode != "" && cfg.Mode != mode {
+				a.writeLogFile(coreEntry("warning",
+					fmt.Sprintf("切换模式后内核报告 %s，与请求的 %s 不一致", cfg.Mode, mode)))
 			}
 			// The strategy group's selection is stored in mihomo's cache, but
 			// the UI keeps showing the old node unless the snapshot is
 			// refreshed.
-			if client != nil {
-				if proxies, err := client.Proxies(context.Background()); err == nil {
-					a.mu.Lock()
-					if a.coreGen == gen {
-						a.state.SetProxies(proxies)
-					}
-					a.mu.Unlock()
+			if proxies, err := client.Proxies(ctx); err == nil {
+				a.mu.Lock()
+				if a.coreGen == gen {
+					a.state.SetProxies(proxies)
 				}
+				a.mu.Unlock()
 			}
-			a.updateUI(func() {
-				a.state.SetMode(mode)
-				a.invalidate()
-			})
-		}()
-	}
-	a.mu.Lock()
-	a.modeIdx = modeIndex(mode)
-	a.mu.Unlock()
+		}
+		if a.noteFailoverSuccess() {
+			a.invalidate()
+		}
+		a.updateUI(func() {
+			a.state.SetMode(mode)
+			a.invalidate()
+		})
+		a.setStatus("已切换为" + modeLabel(mode) + "模式，现有连接已断开，新连接按该模式转发")
+	}()
 	a.refreshTrayMenu()
 	a.invalidate()
 }

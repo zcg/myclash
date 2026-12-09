@@ -264,8 +264,13 @@ type App struct {
 	// differ from tunDevice when an override script replaces the tun block.
 	// Cleanup must target this name, or the real adapter is left behind and the
 	// next start fails on the leftover device.
-	tunLiveDevice  string
-	lastFailover   time.Time
+	tunLiveDevice string
+	lastFailover  time.Time
+	// failoverMisses counts consecutive health sweeps that found no
+	// reachable node. A single failed probe during a brief network blip
+	// must not turn into a permanent red banner; the warning is only
+	// published after the second miss and is cleared by the next success.
+	failoverMisses int
 	delays         map[string]int
 	delayErrs      map[string]string
 	speeds         map[string]float64

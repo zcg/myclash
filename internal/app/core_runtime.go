@@ -254,6 +254,7 @@ func (a *App) adoptCore(gen int, host core.Host, client *core.Client) bool {
 	a.busy = false
 	a.status = "内核已启动"
 	a.errMsg = ""
+	a.failoverMisses = 0
 	a.mu.Unlock()
 	// Keep the instance control file in sync with the core's actual secret.
 	// The file is what the App's own diagnostics (and any local tooling) read;
