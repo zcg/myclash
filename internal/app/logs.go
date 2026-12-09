@@ -77,6 +77,7 @@ func (a *App) openLogFile(userData string) {
 	// Leftover from the old prune implementation. It can be gigabytes and is
 	// never useful.
 	_ = os.Remove(path + ".tmp")
+	_ = os.Remove(path + ".1")
 
 	if st, err := os.Stat(path); err == nil && st.Size() > capBytes {
 		// Truncate by path, never through an O_APPEND handle: on Windows an
@@ -239,11 +240,15 @@ func (a *App) clearLogLocked(marker string) {
 	}
 	// Truncate does not move the file pointer. Without this seek the next write
 	// lands at the old offset and the file becomes a hole padded with zeros.
+	a.logBytes = 0
 	if _, err := a.logFile.Seek(0, io.SeekStart); err != nil {
+		// A file whose position cannot be reset must not keep receiving writes
+		// at the old offset; disable disk logging rather than grow a hole.
 		a.logWriteErr = err
+		_ = a.logFile.Close()
+		a.logFile = nil
 		return
 	}
-	a.logBytes = 0
 	if marker == "" {
 		return
 	}
@@ -254,6 +259,8 @@ func (a *App) clearLogLocked(marker string) {
 }
 
 func (a *App) clearLogs() {
+	a.logWorkMu.Lock()
+	defer a.logWorkMu.Unlock()
 	a.state.ClearLogs()
 	a.logMu.Lock()
 	a.clearLogLocked("")
@@ -292,11 +299,19 @@ func (a *App) cleanupLogs() {
 	cutoff := logCutoff(retention)
 	capBytes := logCapBytes(mb)
 
+	// Serialise maintenance with "clear logs". The write lock is only held to
+	// close/reopen the handle: a retention rewrite of up to 200 MB must not
+	// stall the kernel's logging path. Lines written meanwhile are buffered.
+	a.logWorkMu.Lock()
+	defer a.logWorkMu.Unlock()
+
 	a.logMu.Lock()
 	if a.logFile != nil {
 		_ = a.logFile.Close()
 		a.logFile = nil
 	}
+	a.logMu.Unlock()
+
 	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
 		if st.Size() > capBytes {
 			// Never copy an oversized file. Clearing is the documented policy
@@ -306,21 +321,32 @@ func (a *App) cleanupLogs() {
 			_ = pruneLogFile(path, cutoff)
 		}
 	}
-	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-		if _, err := f.Seek(0, io.SeekEnd); err != nil {
-			_ = f.Close()
-		} else {
-			var size int64
-			if st, statErr := f.Stat(); statErr == nil {
-				size = st.Size()
-			}
-			a.logFile = f
-			a.logPath = path
-			a.logBytes = size
-			a.logCapBytes = capBytes
-		}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		a.invalidate()
+		return
 	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		_ = f.Close()
+		a.invalidate()
+		return
+	}
+	var size int64
+	if st, statErr := f.Stat(); statErr == nil {
+		size = st.Size()
+	}
+	a.logMu.Lock()
+	a.logFile = f
+	a.logPath = path
+	a.logBytes = size
+	a.logCapBytes = capBytes
+	pending := a.logPending
+	a.logPending = nil
 	a.logMu.Unlock()
+	for _, e := range pending {
+		a.writeLogFile(e)
+	}
 	a.invalidate()
 }
 

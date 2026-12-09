@@ -256,3 +256,44 @@ func ResetDataDirACL(dir string) error {
 		return nil
 	})
 }
+
+// DataDirACLNeedsRepair reports whether path's DACL is missing or does not
+// name the current user.
+//
+// An elevated process can open a file that the normal user cannot, so "this
+// process can read it" is not proof that the tree is healthy. A NULL DACL is
+// worse in the other direction: it grants everyone full control. Both are
+// states an old elevated build could leave behind, and both are repaired by
+// letting Windows inherit the per-user %APPDATA% ACL again.
+func DataDirACLNeedsRepair(path string) bool {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return true
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil || dacl == nil {
+		return true
+	}
+	sid, err := currentUserSID()
+	if err != nil {
+		return true
+	}
+	want, err := windows.StringToSid(sid)
+	if err != nil {
+		return true
+	}
+	for i := uint16(0); i < dacl.AceCount; i++ {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(dacl, uint32(i), &ace); err != nil {
+			continue
+		}
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
+			continue
+		}
+		aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		if aceSID.Equals(want) {
+			return false
+		}
+	}
+	return true
+}

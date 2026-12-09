@@ -25,3 +25,6 @@ func IsSecurePath(path string) bool {
 
 // ResetDataDirACL is a no-op outside Windows.
 func ResetDataDirACL(string) error { return nil }
+
+// DataDirACLNeedsRepair is Windows-only; other platforms have no DACLs.
+func DataDirACLNeedsRepair(string) bool { return false }

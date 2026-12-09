@@ -609,7 +609,8 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 				a.logMaxMB = mb
 				a.logMaxText = strconv.Itoa(mb)
 				a.mu.Unlock()
-				a.cleanupLogs()
+				// Retention may rewrite the file; never do that on the UI thread.
+				go a.cleanupLogs()
 				a.setStatus("日志策略已应用")
 			}
 			if acrylic.Button(c, p, "立即清空日志", false).Clicked() {

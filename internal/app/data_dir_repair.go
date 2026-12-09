@@ -65,6 +65,9 @@ func dataDirAccessError(dir string) error {
 		return nil
 	}
 	if _, err := os.ReadDir(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
 		return err
 	}
 	for _, name := range []string{"settings.yaml", "profiles.yaml", "instance.json"} {
@@ -113,7 +116,21 @@ func (a *App) repairDataDirOnStartup() bool {
 	if a.dataDir == "" {
 		return false
 	}
-	if err := dataDirAccessError(a.dataDir); err == nil {
+	needs := dataDirAccessError(a.dataDir) != nil
+	for _, name := range []string{"", "settings.yaml", "profiles.yaml", "instance.json", "logs"} {
+		path := a.dataDir
+		if name != "" {
+			path = filepath.Join(a.dataDir, name)
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if platform.DataDirACLNeedsRepair(path) {
+			needs = true
+			break
+		}
+	}
+	if !needs {
 		return false
 	}
 	traceStartup(a.dataDir, "data-dir-access-problem")

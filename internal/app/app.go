@@ -135,9 +135,10 @@ type App struct {
 	forceQuit        atomic.Bool
 	// quitting is set once the quit sequence has started, so finishShutdown can
 	// tell a real quit (supervised cleanup) from a restart preparation.
-	quitting atomic.Bool
-	logFile  *os.File
-	logMu    sync.Mutex
+	quitting  atomic.Bool
+	logFile   *os.File
+	logMu     sync.Mutex
+	logWorkMu sync.Mutex
 	// logBytes tracks how much this process has written since the file was
 	// opened or last cleared, so the size cap can be enforced without an
 	// os.Stat syscall on every single log line.

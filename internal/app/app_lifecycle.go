@@ -50,6 +50,12 @@ func Run() error {
 	// empty profile list. Users see "配置全没了" and a second instance can run
 	// beside the installed app.
 	mygo.App.SetName("myclash")
+	// Diagnostic/support override. It also lets a test start the real binary
+	// against a throwaway directory without touching the user's profiles or
+	// system proxy.
+	if override := os.Getenv("MYCLASH_USER_DATA"); override != "" {
+		mygo.App.SetPath(mygo.PathUserData, override)
+	}
 	dir, dirErr := mygo.App.Path(mygo.PathUserData)
 	traceStartup(dir, "run-begin")
 
