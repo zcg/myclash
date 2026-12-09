@@ -36,6 +36,18 @@ const (
 	tunFailureOther
 )
 
+// tunFailureIsPermanent reports whether rebuilding the core can possibly fix
+// this failure. A missing driver, a refused right, an address/subnet conflict
+// or another client holding the device all survive a restart; retrying them
+// only tears down the user's connections and delays the real message.
+func tunFailureIsPermanent(kind tunFailureKind) bool {
+	switch kind {
+	case tunFailureAddress, tunFailureConflict, tunFailureDenied, tunFailureMissing:
+		return true
+	}
+	return false
+}
+
 // classifyTUNFailure maps the raw mihomo message to a kind plus a user-facing
 // sentence with an action.
 func classifyTUNFailure(raw string) (tunFailureKind, string) {
@@ -49,7 +61,7 @@ func classifyTUNFailure(raw string) (tunFailureKind, string) {
 		return tunFailureMissing, "Wintun 驱动加载失败。安装包可能不完整，或系统禁止加载该驱动；请重新安装 myclash，并检查杀毒软件是否拦截了驱动加载。"
 	case strings.Contains(msg, "set ipv4 address") || strings.Contains(msg, "the object already exists") ||
 		strings.Contains(msg, "already exists"):
-		return tunFailureAddress, "网卡地址设置失败：上一次运行留下了同名设备。myclash 会在下次启动时清理；如仍失败，请重启电脑或手动删除「网络连接」里的 myclash 网卡。"
+		return tunFailureAddress, "虚拟网卡地址设置失败：同一网段（默认 198.18.0.0/16）可能已被另一个 TUN 客户端占用，或上一次运行留下了同名网卡。请先退出其它 Clash/VPN 客户端（只保留一个 TUN 客户端）再重启 myclash；若仍失败，请重启电脑清除残留网卡。"
 	case strings.Contains(msg, "卸载") || strings.Contains(msg, "未能删除") ||
 		strings.Contains(msg, "系统尚未卸载完成"):
 		return tunFailureRemove, "虚拟网卡卸载失败。通常是驱动仍在收尾，或另一个程序正占用它。" +

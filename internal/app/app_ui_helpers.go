@@ -98,10 +98,11 @@ func (a *App) setError(err error) {
 	// message with a next step.
 	a.mu.Lock()
 	a.errMsg = errorText(err, a.settings.Get().Core.MixedPort)
+	msg := a.errMsg
 	a.busy = false
 	a.mu.Unlock()
 	a.writeLogFile(core.LogEntry{Type: "error", Payload: err.Error()})
-	a.notify("myclash 需要处理", a.errMsg)
+	a.notify("myclash 需要处理", msg)
 	a.invalidate()
 }
 

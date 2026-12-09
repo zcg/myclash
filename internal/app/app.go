@@ -133,6 +133,9 @@ type App struct {
 	closeTray        bool
 	askOnClose       bool
 	forceQuit        atomic.Bool
+	uiBeat           atomic.Int64
+	uiHidden         atomic.Bool
+	uiMinimized      atomic.Bool
 	// quitting is set once the quit sequence has started, so finishShutdown can
 	// tell a real quit (supervised cleanup) from a restart preparation.
 	quitting  atomic.Bool
@@ -274,6 +277,10 @@ type App struct {
 }
 
 func (a *App) view(c *ui.Context) {
+	// The hang watchdog only needs to know that the view is still being built.
+	// It is a plain atomic store: nothing here may take a lock the watchdog
+	// would then need after a deadlock.
+	a.uiBeat.Store(time.Now().UnixNano())
 	p := acrylic.For(a.dark)
 	// Keep the component library's own text on the same scale as the pages,
 	// otherwise buttons and chips stay 12.5px while paragraphs grow and the UI

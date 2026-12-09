@@ -26,26 +26,48 @@ import (
 // tunDevices caches the device list for the diagnostics panel. Enumeration is a
 // few milliseconds, but the window redraws at frame rate.
 type tunDeviceList struct {
-	at      time.Time
-	devices []platform.TunDevice
-	err     error
+	at         time.Time
+	devices    []platform.TunDevice
+	err        error
+	refreshing bool
 }
 
 const tunDeviceListTTL = 1500 * time.Millisecond
 
-// tunDevices returns the cached device list, refreshing it when stale.
+// tunDevices returns the cached device list and refreshes it on a worker.
+//
+// Enumeration goes through SetupAPI. With another TUN client holding the
+// Wintun driver that call can block for a long time, and this function is
+// called from the page's view, i.e. the UI thread. It must never wait for the
+// system: return what is cached (or nothing on the first frame) and let the
+// refresh invalidate the window when it finishes.
 func (a *App) tunDevices() ([]platform.TunDevice, error) {
 	a.mu.Lock()
 	cached := a.tunDevicesCache
-	a.mu.Unlock()
-	if cached != nil && time.Since(cached.at) < tunDeviceListTTL {
+	if cached != nil && (time.Since(cached.at) < tunDeviceListTTL || cached.refreshing) {
+		a.mu.Unlock()
 		return cached.devices, cached.err
 	}
+	if cached == nil {
+		a.tunDevicesCache = &tunDeviceList{refreshing: true}
+	} else {
+		cached.refreshing = true
+	}
+	a.mu.Unlock()
+	go a.refreshTunDevices()
+	if cached != nil {
+		return cached.devices, cached.err
+	}
+	return nil, nil
+}
+
+func (a *App) refreshTunDevices() {
+	defer a.recoverBackground("refreshTunDevices")
 	devices, err := platform.ListTunDevices()
 	a.mu.Lock()
 	a.tunDevicesCache = &tunDeviceList{at: time.Now(), devices: devices, err: err}
 	a.mu.Unlock()
-	return devices, err
+	a.invalidate()
 }
 
 // invalidateTunDevices forces the next read to hit the system.

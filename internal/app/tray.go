@@ -27,6 +27,9 @@ func (a *App) setupTray() {
 }
 
 func (a *App) showMainWindow() {
+	a.uiHidden.Store(false)
+	a.uiMinimized.Store(false)
+	a.uiBeat.Store(time.Now().UnixNano())
 	if a.win == nil {
 		return
 	}
@@ -115,6 +118,8 @@ func (a *App) registerHotkeys() {
 		}
 	}
 	register(a.hotkeyShow, func() {
+		a.uiHidden.Store(false)
+		a.uiBeat.Store(time.Now().UnixNano())
 		a.win.Show()
 		a.win.Restore()
 		a.win.Focus()
@@ -142,6 +147,8 @@ func (a *App) registerHotkeys() {
 		a.paletteQuery = ""
 		a.paletteIndex = 0
 		if a.win != nil {
+			a.uiHidden.Store(false)
+			a.uiBeat.Store(time.Now().UnixNano())
 			a.win.Show()
 			a.win.Focus()
 		}

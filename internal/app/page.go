@@ -737,6 +737,8 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, "左键托盘图标：显示主窗口。退出会先移除图标并停止内核。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		ui.Row(c).Gap(8).Children(func() {
 			if acrylic.Button(c, p, "显示窗口", false).Clicked() && a.win != nil {
+				a.uiHidden.Store(false)
+				a.uiBeat.Store(time.Now().UnixNano())
 				a.win.Show()
 				a.win.Focus()
 			}

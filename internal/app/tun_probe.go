@@ -266,8 +266,27 @@ func (a *App) guardTUNAdapter(gen int, device string) {
 		if restarts() >= tunGuardMaxRestarts {
 			a.writeLogFile(core.LogEntry{Type: "error",
 				Payload: fmt.Sprintf("TUN 网卡连续 %d 次重建失败，已停止自动重启；请查看日志中的 TUN 报错", restarts())})
+			// explainTUNFailure locks a.mu (via tunFailureSnapshot). Computing
+			// it while holding the lock deadlocked the guard and then the UI
+			// thread, which is why the window stopped responding right after
+			// this line was logged.
+			msg := "TUN 网卡无法重建：" + a.explainTUNFailure()
 			a.mu.Lock()
-			a.errMsg = "TUN 网卡无法重建：" + a.explainTUNFailure()
+			a.errMsg = msg
+			a.mu.Unlock()
+			a.invalidate()
+			return
+		}
+		// A permanent failure (address conflict, another client holding the
+		// adapter, no permission, missing driver) cannot be fixed by restarting
+		// the core. Retrying only tears down the user's connections and delays
+		// the real message.
+		if kind, _ := a.tunFailureSnapshot(); tunFailureIsPermanent(kind) {
+			a.writeLogFile(core.LogEntry{Type: "error",
+				Payload: "TUN 失败原因无法通过重启内核恢复，已停止自动重启"})
+			msg := a.explainTUNFailure()
+			a.mu.Lock()
+			a.errMsg = msg
 			a.mu.Unlock()
 			a.invalidate()
 			return

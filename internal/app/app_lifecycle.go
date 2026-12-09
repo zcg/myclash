@@ -406,7 +406,16 @@ func (a *App) ready() {
 		opts.BackgroundColor = "#00000000"
 	}
 	a.win = mygo.NewWindow(opts)
+	a.uiHidden.Store(opts.Hidden)
+	// A minimized window is not painted, so the view heartbeat stops without
+	// anything being wrong. The hang watchdog must know the difference.
+	a.win.OnMinimize(func() { a.uiMinimized.Store(true) })
+	a.win.OnRestore(func() {
+		a.uiMinimized.Store(false)
+		a.uiBeat.Store(time.Now().UnixNano())
+	})
 	traceStartup(a.dataDir, "window-created")
+	go a.watchUIHang()
 	a.win.OnClose(func(e *mygo.CloseEvent) {
 		if a.forceQuit.Load() {
 			return
@@ -432,6 +441,7 @@ func (a *App) ready() {
 			a.quitApp()
 			return
 		}
+		a.uiHidden.Store(true)
 		a.win.Hide()
 	})
 	// A destroyed main window can never be shown again. If the platform
