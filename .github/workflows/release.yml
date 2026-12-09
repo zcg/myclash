@@ -234,7 +234,7 @@ jobs:
       - name: Assemble release assets
         run: |
           mkdir -p release
-          find incoming -type f \( -name SHA256SUMS -o -name install.ps1 \) -delete
+          find incoming -type f -name SHA256SUMS -delete
           # Only package files are release assets. A macOS .app bundle and the
           # Windows portable directory also contain resources such as
           # GeoSite.dat and geoip.metadb, and flattening those collided with the
@@ -253,7 +253,10 @@ jobs:
             fi
             cp "$f" "release/$base"
           done
-          cp "$(find incoming -type f -name install.ps1 | head -1)" release/install.ps1
+          ps1="$(find incoming -type f -name install.ps1 | head -1)"
+          if [ -n "$ps1" ]; then
+            cp "$ps1" release/install.ps1
+          fi
           ( cd release && find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS )
           echo "--- release assets ---"
           ls -l release
