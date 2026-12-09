@@ -275,7 +275,6 @@ jobs:
             release/**/*.tar.gz
             release/**/*.deb
             release/**/*.rpm
-            release/**/*.pkg.tar.zst
             release/**/PKGBUILD*
             release/**/update-*.json
             release/SHA256SUMS
