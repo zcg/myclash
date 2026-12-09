@@ -235,7 +235,12 @@ jobs:
         run: |
           mkdir -p release
           find incoming -type f \( -name SHA256SUMS -o -name install.ps1 \) -delete
-          find incoming -mindepth 2 -type f | while read -r f; do
+          # Only package files are release assets. A macOS .app bundle and the
+          # Windows portable directory also contain resources such as
+          # GeoSite.dat and geoip.metadb, and flattening those collided with the
+          # same files from the other platform ("duplicate release asset name").
+          find incoming -mindepth 2 -type f             \( -name '*.exe' -o -name '*.dmg' -o -name '*.tar.gz'                -o -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst'                -o -name 'PKGBUILD*' -o -name 'update-*.json' \) |
+          while read -r f; do
             base=$(basename "$f")
             if [ -f "release/$base" ]; then
               echo "::error::duplicate release asset name: $base"
