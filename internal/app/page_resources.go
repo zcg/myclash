@@ -47,7 +47,7 @@ func renderProviders(c *ui.Context, p acrylic.Palette, state *ui.ListState, rows
 	if len(rows) > 100 {
 		rows = rows[:100]
 	}
-	ui.Column(c).Height(220).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
+	ui.Column(c).Height(220).Background(ui.Transparent).Radius(8).Padding(10).Clip().Children(func() {
 		ui.Table(c, state, providerColumns, len(rows), func(row, col int) {
 			pr := rows[row]
 			switch col {

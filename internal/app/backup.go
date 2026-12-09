@@ -12,74 +12,83 @@ import (
 )
 
 func (a *App) backupData() {
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent:      a.win,
-		Title:       "导出 myclash 备份",
-		DefaultPath: "myclash-backup.zip",
-		Filters:     []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
-	})
-	if err != nil || path == "" {
-		return
-	}
-	if err := writeZip(path, a.dataDir, true); err != nil {
-		a.setError(err)
-		return
-	}
-	a.setStatus("备份已保存：" + path)
+	// Dialog methods block until answered. Running them from the UI callback
+	// would freeze the window (and the proxy controls) for as long as the
+	// picker is open, so the whole flow runs on a worker.
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      a.win,
+			Title:       "导出 myclash 备份",
+			DefaultPath: "myclash-backup.zip",
+			Filters:     []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
+		})
+		if err != nil || path == "" {
+			return
+		}
+		if err := writeZip(path, a.dataDir, true); err != nil {
+			a.setError(err)
+			return
+		}
+		a.setStatus("备份已保存：" + path)
+	}()
 }
 
 func (a *App) restoreData() {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent:  a.win,
-		Title:   "选择 myclash 备份",
-		Filters: []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
-	})
-	if err != nil || len(paths) == 0 {
-		return
-	}
-	hasScripts, err := backupHasScripts(paths[0])
-	if err != nil {
-		a.setError(err)
-		return
-	}
-	if hasScripts {
-		// A backup can carry overrides/global.js, which runs on every config
-		// build. Restoring it silently would be a script-execution path; ask.
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:  a.win,
-			Type:    mygo.MessageWarning,
-			Title:   "备份包含脚本",
-			Message: "这个备份包含覆写脚本，恢复后会在每次构建配置时执行。",
-			Detail:  "只恢复你自己制作或信任的备份。继续恢复？",
-			Buttons: []string{"取消", "恢复"},
+			Title:   "选择 myclash 备份",
+			Filters: []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
 		})
-		if err != nil || res.Button != 1 {
+		if err != nil || len(paths) == 0 {
 			return
 		}
-	}
-	if err := unzipInto(paths[0], a.dataDir); err != nil {
-		a.setError(err)
-		return
-	}
-	a.setStatus("备份已恢复，重启应用生效")
-	a.requestRelaunch()
+		hasScripts, err := backupHasScripts(paths[0])
+		if err != nil {
+			a.setError(err)
+			return
+		}
+		if hasScripts {
+			// A backup can carry overrides/global.js, which runs on every config
+			// build. Restoring it silently would be a script-execution path; ask.
+			res, err := mygo.Dialog.Message(mygo.MessageOptions{
+				Parent:  a.win,
+				Type:    mygo.MessageWarning,
+				Title:   "备份包含脚本",
+				Message: "这个备份包含覆写脚本，恢复后会在每次构建配置时执行。",
+				Detail:  "只恢复你自己制作或信任的备份。继续恢复？",
+				Buttons: []string{"取消", "恢复"},
+			})
+			if err != nil || res.Button != 1 {
+				return
+			}
+		}
+		if err := unzipInto(paths[0], a.dataDir); err != nil {
+			a.setError(err)
+			return
+		}
+		a.setStatus("备份已恢复，重启应用生效")
+		a.requestRelaunch()
+	}()
 }
 
 func (a *App) exportDiagnostics() {
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent:      a.win,
-		Title:       "导出诊断包",
-		DefaultPath: "myclash-diagnostics.zip",
-		Filters:     []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
-	})
-	if err != nil || path == "" {
-		return
-	}
-	if err := writeZip(path, a.dataDir, false); err != nil {
-		a.setError(err)
-		return
-	}
-	a.setStatus("诊断包已保存：" + path)
+	go func() {
+		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+			Parent:      a.win,
+			Title:       "导出诊断包",
+			DefaultPath: "myclash-diagnostics.zip",
+			Filters:     []mygo.FileFilter{{Name: "ZIP", Extensions: []string{"zip"}}},
+		})
+		if err != nil || path == "" {
+			return
+		}
+		if err := writeZip(path, a.dataDir, false); err != nil {
+			a.setError(err)
+			return
+		}
+		a.setStatus("诊断包已保存：" + path)
+	}()
 }
 
 func (a *App) openDataDir() {
@@ -93,22 +102,24 @@ func (a *App) openDataDir() {
 // profiles, settings and logs into what the user was told would be a clean
 // slate, and the next launch then fails in confusing ways.
 func (a *App) resetData() {
-	res, err := mygo.Dialog.Message(mygo.MessageOptions{
-		Parent:  a.win,
-		Type:    mygo.MessageWarning,
-		Title:   "重置 myclash",
-		Message: "删除所有配置、设置和缓存？",
-		Detail:  "此操作不可撤销。备份文件不会被删除。",
-		Buttons: []string{"取消", "重置"},
-	})
-	if err != nil || res.Button != 1 {
-		return
-	}
-	if err := os.RemoveAll(a.dataDir); err != nil {
-		a.setError(fmt.Errorf("重置失败，数据未完全删除: %w", err))
-		return
-	}
-	a.requestRelaunch()
+	go func() {
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent:  a.win,
+			Type:    mygo.MessageWarning,
+			Title:   "重置 myclash",
+			Message: "删除所有配置、设置和缓存？",
+			Detail:  "此操作不可撤销。备份文件不会被删除。",
+			Buttons: []string{"取消", "重置"},
+		})
+		if err != nil || res.Button != 1 {
+			return
+		}
+		if err := os.RemoveAll(a.dataDir); err != nil {
+			a.setError(fmt.Errorf("重置失败，数据未完全删除: %w", err))
+			return
+		}
+		a.requestRelaunch()
+	}()
 }
 
 func writeZip(dest, dataDir string, includeProfiles bool) error {

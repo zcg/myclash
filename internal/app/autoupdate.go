@@ -71,30 +71,30 @@ func (a *App) autoCheckOnce() {
 		return
 	}
 
-	// Dialog.Message must run on the UI thread.
-	a.updateUI(func() {
-		res, err := mygo.Dialog.Message(mygo.MessageOptions{
-			Parent:        a.win,
-			Type:          mygo.MessageInfo,
-			Title:         "发现新版本",
-			Message:       "myclash " + up.Version + " 已发布，是否现在更新？",
-			Detail:        "选择取消后将不再自动检查更新，你仍可在设置中手动检查。",
-			Buttons:       []string{"更新", "取消"},
-			DefaultButton: 0,
-			CancelButton:  1,
-		})
-		if err != nil || res.Button == 1 {
-			// Cancel (or a dismissed dialog): stop bothering the user.
-			_ = a.settings.SetAutoCheckUpdates(false)
-			return
-		}
-		// Update: reuse the existing install-and-restart flow. Populate the
-		// shared update state so the settings page reflects progress too.
-		a.mu.Lock()
-		a.updateBusy = false
-		a.updateVersion = up.Version
-		a.updateNotes = up.Notes
-		a.mu.Unlock()
-		a.installUpdate()
+	// Dialog.Message blocks until answered; autoCheckOnce already runs on a
+	// worker, so call it here instead of marshal it onto the UI thread, where
+	// it would freeze the window for as long as the dialog is open.
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:        a.win,
+		Type:          mygo.MessageInfo,
+		Title:         "发现新版本",
+		Message:       "myclash " + up.Version + " 已发布，是否现在更新？",
+		Detail:        "选择取消后将不再自动检查更新，你仍可在设置中手动检查。",
+		Buttons:       []string{"更新", "取消"},
+		DefaultButton: 0,
+		CancelButton:  1,
 	})
+	if err != nil || res.Button == 1 {
+		// Cancel (or a dismissed dialog): stop bothering the user.
+		_ = a.settings.SetAutoCheckUpdates(false)
+		return
+	}
+	// Update: reuse the existing install-and-restart flow. Populate the
+	// shared update state so the settings page reflects progress too.
+	a.mu.Lock()
+	a.updateBusy = false
+	a.updateVersion = up.Version
+	a.updateNotes = up.Notes
+	a.mu.Unlock()
+	a.installUpdate()
 }

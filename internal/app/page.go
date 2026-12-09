@@ -279,7 +279,9 @@ func (a *App) pageProfiles(c *ui.Context, p acrylic.Palette) {
 				a.importProfile()
 			}
 		})
-		ui.TextInput(c, &a.subURL).Placeholder("https://example.com/sub").Width(520)
+		acrylic.TextField(c, p, &a.subURL, acrylic.TextFieldOptions{
+			Placeholder: "https://example.com/sub", Width: 520,
+		})
 		if acrylic.PrimaryButton(c, p, "添加", a.isBusy()).Clicked() {
 			a.addSubscription()
 		}
@@ -336,7 +338,7 @@ func (a *App) pageProfiles(c *ui.Context, p acrylic.Palette) {
 			})
 			if a.renameUID == prof.UID {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.TextInput(c, &a.renameText).Width(260)
+					acrylic.TextField(c, p, &a.renameText, acrylic.TextFieldOptions{Width: 260})
 					if acrylic.PrimaryButton(c, p, "保存", false).Clicked() {
 						a.saveRename()
 					}
@@ -566,11 +568,26 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 			ui.Text(c, "关闭窗口将直接退出 myclash（与托盘页同一设置）。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 		}
 		if acrylic.Checkbox(c, p, &a.openAtLogin, "登录时启动 myclash（静默驻留托盘）").Changed() {
-			if err := mygo.App.SetOpenAtLogin(a.openAtLogin); err != nil {
-				a.setError(err)
-			} else {
-				changed = true
-			}
+			want := a.openAtLogin
+			// schtasks is slow I/O: keep the checkbox responsive and apply the
+			// change on a worker, rolling both the checkbox and the saved value
+			// back if the system refuses it.
+			go func() {
+				err := a.setOpenAtLogin(want)
+				if err == nil {
+					return
+				}
+				a.updateUI(func() {
+					if a.openAtLogin != want {
+						return
+					}
+					a.openAtLogin = !want
+					_ = a.settings.Update(func(s *settings.Settings) { s.App.OpenAtLogin = !want })
+					a.setError(err)
+					a.invalidate()
+				})
+			}()
+			changed = true
 		}
 		if acrylic.Checkbox(c, p, &a.notifications, "窗口不在前台时发送系统通知").Changed() {
 			changed = true
@@ -779,7 +796,7 @@ func (a *App) settingsForm(c *ui.Context, p acrylic.Palette) {
 					ui.Text(c, e.title).FontSize(a.fs(13)).Bold()
 					ui.Text(c, e.desc).FontSize(a.fs(11)).TextColor(p.InkSubtle).SingleLine()
 				})
-				ui.TextInput(c, e.value).Width(250)
+				acrylic.TextField(c, p, e.value, acrylic.TextFieldOptions{Width: 250})
 				if acrylic.Button(c, p, "默认", false).Clicked() {
 					*e.value = e.def
 				}

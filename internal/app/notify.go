@@ -16,5 +16,11 @@ func (a *App) notify(title, body string) {
 		Title: title,
 		Body:  body,
 	})
+	// A click must do something: bring the window back, and take the
+	// notification out of Notification Center now that it has been read.
+	n.OnClick(func() {
+		a.showMainWindow()
+		n.Close()
+	})
 	_ = n.Show()
 }

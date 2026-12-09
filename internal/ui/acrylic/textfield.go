@@ -10,15 +10,22 @@ type TextFieldOptions struct {
 	Description string
 	Placeholder string
 	Width       float32
+	// FillWidth makes the field take the row's width, for long values such as
+	// a proxy bypass list. Ignored when Width is set.
+	FillWidth bool
 }
 
 func TextField(c *ui.Context, p Palette, value *string, o TextFieldOptions) ui.Element {
 	col := ui.Column(c).Gap(3)
 	if o.Width > 0 {
 		col.Width(o.Width)
+	} else if o.FillWidth {
+		col.FillWidth()
 	}
 	col.Children(func() {
-		ui.Text(c, o.Label).FontSize(11).Bold().TextColor(p.Ink)
+		if o.Label != "" {
+			ui.Text(c, o.Label).FontSize(11).Bold().TextColor(p.Ink)
+		}
 		var in ui.Element
 		box := ui.Row(c).Height(30).AlignItems(ui.Center).Padding(0, 8).Radius(RadiusSM).
 			Background(p.WashChip).Children(func() {

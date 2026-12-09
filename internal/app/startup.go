@@ -129,6 +129,10 @@ func (a *App) alertNetworkProblem(title, body string) {
 		Body:   body,
 		Silent: false,
 	})
+	n.OnClick(func() {
+		a.showMainWindow()
+		n.Close()
+	})
 	_ = n.Show()
 	a.updateUI(func() {
 		a.mu.Lock()

@@ -375,7 +375,7 @@ func (a *App) ready() {
 	a.autoStart = s.App.AutoStartProfile
 	a.closeTray = s.App.CloseToTray
 	a.askOnClose = s.App.AskOnClose
-	a.openAtLogin = mygo.App.OpenAtLogin()
+	a.loadLoginItem()
 
 	a.notifications = s.App.Notifications
 
@@ -385,6 +385,9 @@ func (a *App) ready() {
 		a.dark = mygo.Theme.IsDark()
 		a.invalidate()
 	})
+	// Notifications the user has already seen should not wait in Notification
+	// Center after the app comes to the front.
+	mygo.App.OnDidBecomeActive(func() { mygo.ClearNotifications() })
 
 	opts := mygo.WindowOptions{
 		Title:          "myclash",
@@ -395,7 +398,7 @@ func (a *App) ready() {
 		StateKey:       "main",
 		TitleBarStyle:  mygo.TitleBarHiddenInset,
 		TitleBarHeight: 42,
-		Hidden:         mygo.App.WasOpenedAtLogin(),
+		Hidden:         mygo.App.WasOpenedAtLogin() || hasArg("--opened-at-login"),
 		Content:        ui.View(a.view),
 	}
 	acrylic.Window(&opts, a.dark, acrylic.NormalizeBlur(effectiveBlur(s.UI.Preset)))
@@ -406,6 +409,9 @@ func (a *App) ready() {
 		opts.BackgroundColor = "#00000000"
 	}
 	a.win = mygo.NewWindow(opts)
+	// Task Scheduler is slow I/O; reconcile after the window exists so startup
+	// never waits for schtasks.
+	go a.reconcileLoginItem()
 	a.uiHidden.Store(opts.Hidden)
 	// A minimized window is not painted, so the view heartbeat stops without
 	// anything being wrong. The hang watchdog must know the difference.

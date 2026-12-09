@@ -13,3 +13,12 @@
     Sleep 2500
   ${EndIf}
 !macroend
+
+; The app registers a Task Scheduler logon task when "登录时启动" is on
+; (a Run entry would start it without the administrator token this app needs).
+; Updates replace files without running the installer, so the task survives
+; them; an uninstall must remove it.
+!macro customUnInstall
+  nsExec::ExecToStack 'schtasks /Delete /F /TN "myclash"'
+  Pop $0
+!macroend

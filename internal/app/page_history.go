@@ -40,7 +40,7 @@ func (a *App) pageTraffic(c *ui.Context, p acrylic.Palette) {
 	if len(rows) > 240 {
 		rows = rows[len(rows)-240:]
 	}
-	ui.Column(c).Height(360).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
+	ui.Column(c).Height(360).Background(ui.Transparent).Radius(8).Padding(10).Clip().Children(func() {
 		ui.List(c, &a.trafficState, len(rows), func(i int) {
 			x := rows[len(rows)-1-i]
 			ui.Textf(c, "%s   ↑ %-10s ↓ %-10s   累计 %s / %s",

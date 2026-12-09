@@ -46,9 +46,9 @@ func (a *App) pageTUN(c *ui.Context, p acrylic.Palette) {
 			a.saveTUN()
 		}
 		ui.Row(c).Gap(12).Children(func() {
-			ui.TextInput(c, &a.tunDevice).Label("网卡名").Width(280)
+			acrylic.TextField(c, p, &a.tunDevice, acrylic.TextFieldOptions{Label: "网卡名", Width: 280})
 			mtuValue := fmt.Sprint(a.tunMTU)
-			ui.TextInput(c, &mtuValue).Label("MTU").Width(120)
+			acrylic.TextField(c, p, &mtuValue, acrylic.TextFieldOptions{Label: "MTU", Width: 120})
 			if n := atoiSafe(mtuValue); n > 0 && n != a.tunMTU {
 				a.tunMTU = n
 				a.saveTUN()

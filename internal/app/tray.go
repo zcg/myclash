@@ -3,6 +3,7 @@ package app
 import (
 	_ "embed"
 	"fmt"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -12,18 +13,40 @@ import (
 var trayIcon []byte
 
 func (a *App) setupTray() {
-	tray, err := mygo.NewTray(mygo.TrayOptions{
+	opts := mygo.TrayOptions{
 		ID:      "main",
 		Icon:    trayIcon,
 		ToolTip: "myclash",
-		Menu:    a.trayMenu(),
-	})
+	}
+	// AppIndicator on Linux can only show a menu. Windows and macOS support
+	// "primary click shows the window, secondary click opens the menu"; a
+	// TrayOptions.Menu would make the primary click open that menu instead and
+	// OnClick would never run, which is the opposite of what README promises.
+	if runtime.GOOS == "linux" {
+		opts.Menu = a.trayMenu()
+	}
+	tray, err := mygo.NewTray(opts)
 	if err != nil {
 		a.setError(fmt.Errorf("托盘初始化失败: %w", err))
 		return
 	}
 	a.tray = tray
 	a.tray.OnClick(a.showMainWindow)
+	if runtime.GOOS != "linux" {
+		a.tray.OnRightClick(a.popupTrayMenu)
+	}
+}
+
+// popupTrayMenu builds the menu at the moment it is opened, so every entry
+// reflects the current core and proxy state, then removes it again so the next
+// primary click shows the window rather than the menu.
+func (a *App) popupTrayMenu() {
+	if a.tray == nil {
+		return
+	}
+	a.tray.SetMenu(a.trayMenu())
+	a.tray.PopUpMenu()
+	a.tray.SetMenu(nil)
 }
 
 func (a *App) showMainWindow() {
@@ -39,14 +62,27 @@ func (a *App) showMainWindow() {
 }
 
 func (a *App) refreshTrayMenu() {
-	if a.tray == nil {
+	// Windows and macOS build the menu in popupTrayMenu; only AppIndicator keeps
+	// one installed. Build it on the main thread: the menu reads UI state that
+	// background workers also change (the system-proxy watcher, for one).
+	if a.tray == nil || runtime.GOOS != "linux" {
 		return
 	}
-	a.tray.SetMenu(a.trayMenu())
+	mygo.RunOnMain(func() {
+		if a.tray == nil {
+			return
+		}
+		a.tray.SetMenu(a.trayMenu())
+	})
 }
 
 func (a *App) trayMenu() *mygo.Menu {
 	mode := a.settings.Get().Core.Mode
+	a.mu.Lock()
+	systemProxy := a.systemProxy
+	tunWanted := a.tunEnable
+	a.mu.Unlock()
+	tunOn := tunWanted && isElevated()
 	radio := func(label, value string) *mygo.MenuItem {
 		return &mygo.MenuItem{
 			Label:   label,
@@ -73,16 +109,16 @@ func (a *App) trayMenu() *mygo.Menu {
 		radio("全局模式", "global"),
 		radio("直连模式", "direct"),
 		{Type: mygo.MenuItemSeparator},
-		{Label: tunMenuLabel(a.tunActive(), a.tunEnable), Type: mygo.MenuItemCheckbox, Checked: a.tunActive(), Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.tunEnable = !a.tunActive()
+		{Label: tunMenuLabel(tunOn, tunWanted), Type: mygo.MenuItemCheckbox, Checked: tunOn, Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.tunEnable = !tunOn
 			a.toggleTUN()
 			a.refreshTrayMenu()
 		}},
 		{Label: coreMenuLabel(a.coreDegraded()), Click: func(*mygo.MenuItem, *mygo.Window) {
 			a.restartCore()
 		}},
-		{Label: "系统代理", Type: mygo.MenuItemCheckbox, Checked: a.systemProxy, Click: func(*mygo.MenuItem, *mygo.Window) {
-			a.systemProxy = !a.systemProxy
+		{Label: "系统代理", Type: mygo.MenuItemCheckbox, Checked: systemProxy, Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.systemProxy = !systemProxy
 			a.toggleSystemProxy(a.systemProxy)
 			a.refreshTrayMenu()
 		}},

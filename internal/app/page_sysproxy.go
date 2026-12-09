@@ -38,7 +38,9 @@ func (a *App) pageSysProxy(c *ui.Context, p acrylic.Palette) {
 			}
 		})
 		ui.Text(c, "绕过列表："+strings.Join(a.settings.Get().Proxy.Bypass, "；")).FontSize(a.fs(11)).TextColor(p.InkMuted)
-		ui.TextInput(c, &a.bypass).Label("绕过列表（分号分隔）").FillWidth()
+		acrylic.TextField(c, p, &a.bypass, acrylic.TextFieldOptions{
+			Label: "绕过列表（分号分隔）", FillWidth: true,
+		})
 		if acrylic.Button(c, p, "保存绕过列表", false).Clicked() {
 			a.saveBypass()
 		}

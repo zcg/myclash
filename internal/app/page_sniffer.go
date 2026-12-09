@@ -22,24 +22,18 @@ func (a *App) pageSniffer(c *ui.Context, p acrylic.Palette) {
 			acrylic.Checkbox(c, p, &a.sniffOverride, "覆盖连接地址")
 			acrylic.Checkbox(c, p, &a.sniffPureIP, "纯 IP 嗅探")
 		})
-		field := func(label string, value *string, width float32) {
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, label).FontSize(a.fs(10)).TextColor(p.InkSubtle)
-				ui.TextInput(c, value).Width(width)
-			})
-		}
 		ui.Row(c).Gap(12).Wrap().Children(func() {
-			field("HTTP 端口", &a.sniffHTTP, 160)
-			field("TLS 端口", &a.sniffTLS, 160)
-			field("QUIC 端口", &a.sniffQUIC, 160)
+			acrylic.TextField(c, p, &a.sniffHTTP, acrylic.TextFieldOptions{Label: "HTTP 端口", Width: 160})
+			acrylic.TextField(c, p, &a.sniffTLS, acrylic.TextFieldOptions{Label: "TLS 端口", Width: 160})
+			acrylic.TextField(c, p, &a.sniffQUIC, acrylic.TextFieldOptions{Label: "QUIC 端口", Width: 160})
 		})
 		ui.Row(c).Gap(12).Wrap().Children(func() {
-			field("跳过域名", &a.sniffSkip, 260)
-			field("强制域名", &a.sniffForce, 260)
+			acrylic.TextField(c, p, &a.sniffSkip, acrylic.TextFieldOptions{Label: "跳过域名", Width: 260})
+			acrylic.TextField(c, p, &a.sniffForce, acrylic.TextFieldOptions{Label: "强制域名", Width: 260})
 		})
 		ui.Row(c).Gap(12).Wrap().Children(func() {
-			field("跳过源地址", &a.sniffSkipSrc, 260)
-			field("跳过目标地址", &a.sniffSkipDst, 260)
+			acrylic.TextField(c, p, &a.sniffSkipSrc, acrylic.TextFieldOptions{Label: "跳过源地址", Width: 260})
+			acrylic.TextField(c, p, &a.sniffSkipDst, acrylic.TextFieldOptions{Label: "跳过目标地址", Width: 260})
 		})
 		if acrylic.PrimaryButton(c, p, "保存并重载", false).Clicked() {
 			a.saveSniffer()

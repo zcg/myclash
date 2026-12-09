@@ -79,7 +79,7 @@ func (a *App) pageUWP(c *ui.Context, p acrylic.Palette) {
 			a.setUWPLoopbackMany(rows, false)
 		}
 	})
-	ui.Column(c).Height(520).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
+	ui.Column(c).Height(520).Background(ui.Transparent).Radius(8).Padding(10).Clip().Children(func() {
 		ui.List(c, &a.uwpList, len(rows), func(i int) {
 			app := rows[i]
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {

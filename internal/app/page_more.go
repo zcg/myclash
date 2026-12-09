@@ -73,7 +73,7 @@ func (a *App) pageConnections(c *ui.Context, p acrylic.Palette) {
 	if !processes {
 		ui.Text(c, "进程列为空：到 设置 → 高级内核 把 find-process-mode 设为 Always（会增加连接查找开销）。").FontSize(a.fs(11)).TextColor(p.InkSubtle)
 	}
-	ui.Column(c).Height(520).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
+	ui.Column(c).Height(520).Background(ui.Transparent).Radius(8).Padding(10).Clip().Children(func() {
 		ui.Table(c, &a.connState, connColumns, len(rows), func(row, col int) {
 			conn := rows[row]
 			switch col {
@@ -161,7 +161,7 @@ func (a *App) pageRules(c *ui.Context, p acrylic.Palette) {
 		ui.Text(c, "没有匹配的规则。").TextColor(p.InkMuted)
 		return
 	}
-	ui.Column(c).Height(520).Background(p.Code).Radius(8).Padding(10).Clip().Children(func() {
+	ui.Column(c).Height(520).Background(ui.Transparent).Radius(8).Padding(10).Clip().Children(func() {
 		ui.Table(c, &a.ruleState, ruleColumns, len(rows), func(row, col int) {
 			rule := rows[row]
 			switch col {
